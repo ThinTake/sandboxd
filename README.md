@@ -267,7 +267,11 @@ plus common CLI tools (`git`, `ripgrep`, `jq`, `vim`, `htop`, `sqlite3`, `tree`,
 Open `http://127.0.0.1:8080/ui/` and log in with the API key.
 
 - **File manager (left):** directory tree, refresh, new file/folder, upload,
-  rename, delete, download.
+  rename, delete, download. Uploads go through a queue with per-file
+  progress, cancel and inline errors; drag files anywhere onto the file
+  manager to upload them to the current folder, or drop them on a folder
+  row to upload into that folder (dropped folders keep their relative
+  subdirectories).
 - **Editor (right-top):** Monaco editor with syntax highlighting and a dirty
   dot per tab, `Ctrl+S` (or the Save button) to save. Multiple files stay open
   as tabs — clicking a file adds a tab or reactivates the existing one with
@@ -310,7 +314,9 @@ JSON request/response bodies throughout.
 (so `PUT /files/content?path=mdir/sub/file.txt` works in one call; if a
 parent component exists as a file it is rejected with 400 and nothing is
 written). `POST /files/mkdir` likewise creates nested directories, and
-`POST /files/upload` creates its destination directory if needed.
+`POST /files/upload` creates its destination directory if needed and
+streams each file straight to disk with no size cap (a failed or aborted
+upload removes its partial file).
 
 Terminal WebSocket protocol: **binary frames** are raw terminal I/O in both
 directions; **text frames** are JSON control — client→server

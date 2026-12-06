@@ -18,7 +18,6 @@ import (
 const (
 	maxInlineFileBytes = 10 << 20 // 10 MiB returned inline as text
 	maxWriteBytes      = 32 << 20 // 32 MiB PUT body
-	maxUploadBytes     = 64 << 20 // 64 MiB multipart body
 	binaryProbeBytes   = 8192
 )
 
@@ -276,7 +275,10 @@ func (a *API) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	// Uploads are streamed straight to disk below, so there is no size
+	// cap: the authenticated user can already write arbitrary files
+	// through the shell/write tools, and a multipart-body limit only
+	// breaks legitimately large uploads.
 	reader, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "multipart upload required: "+err.Error())
@@ -322,20 +324,20 @@ func (a *API) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			writeFileError(w, err)
 			return
 		}
-		written, copyErr := io.Copy(file, io.LimitReader(part, maxUploadBytes+1))
+		_, copyErr := io.Copy(file, part)
 		closeErr := file.Close()
 		_ = part.Close()
 		if copyErr != nil {
+			// Never leave a truncated destination behind (client abort,
+			// connection reset, malformed part, ...). No headers have
+			// been written yet, so the JSON error response is still
+			// delivered by writeBodyReadError.
+			_ = os.Remove(destination)
 			writeBodyReadError(w, copyErr)
 			return
 		}
 		if closeErr != nil {
 			writeFileError(w, closeErr)
-			return
-		}
-		if written > maxUploadBytes {
-			_ = os.Remove(destination)
-			writeError(w, http.StatusRequestEntityTooLarge, "uploaded file too large")
 			return
 		}
 		stat, err := os.Stat(destination)

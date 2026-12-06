@@ -859,6 +859,154 @@ func TestFilesMkdirAndUploadCreateMissingDirs(t *testing.T) {
 	}
 }
 
+// TestFileUploadLargerThan64MiB guards the removal of the old 64 MiB
+// multipart cap: a >64 MiB part must still stream to disk, with the right
+// size and content. The body is generated through an io.Pipe (multipart
+// writer fed from a small zero buffer) so the test never holds the whole
+// file in memory.
+func TestFileUploadLargerThan64MiB(t *testing.T) {
+	env := newTestEnv(t, 1, false)
+	const size = 70 << 20
+	head := []byte("SANDBOXD-HEAD")
+	tail := []byte("SANDBOXD-TAIL!")
+
+	pr, pw := io.Pipe()
+	writer := multipart.NewWriter(pw)
+	writeErr := make(chan error, 1)
+	go func() {
+		writeErr <- func() error {
+			part, err := writer.CreateFormFile("file", "large.bin")
+			if err != nil {
+				return err
+			}
+			if _, err := part.Write(head); err != nil {
+				return err
+			}
+			remaining := int64(size - len(head) - len(tail))
+			zeros := make([]byte, 64<<10)
+			for remaining > 0 {
+				chunk := int64(len(zeros))
+				if chunk > remaining {
+					chunk = remaining
+				}
+				if _, err := part.Write(zeros[:chunk]); err != nil {
+					return err
+				}
+				remaining -= chunk
+			}
+			if _, err := part.Write(tail); err != nil {
+				return err
+			}
+			return writer.Close()
+		}()
+		_ = pw.Close()
+	}()
+
+	start := time.Now()
+	resp := env.request(t, http.MethodPost, "/api/v1/files/upload?path=big", pr, writer.FormDataContentType(), true)
+	elapsed := time.Since(start)
+	if err := <-writeErr; err != nil {
+		t.Fatalf("write upload body: %v", err)
+	}
+	if resp.StatusCode != http.StatusCreated {
+		respBody, _ := io.ReadAll(resp.Body)
+		t.Fatalf("upload status = %d, want 201: %s", resp.StatusCode, respBody)
+	}
+	uploaded := decodeResponse[struct {
+		Path  string      `json:"path"`
+		Files []fileEntry `json:"files"`
+	}](t, resp)
+	if len(uploaded.Files) != 1 || uploaded.Files[0].Size != size {
+		t.Fatalf("upload response files = %+v, want one %d-byte file", uploaded.Files, size)
+	}
+	t.Logf("uploaded %d MiB in %s", size>>20, elapsed)
+
+	path := filepath.Join(env.workspace, "big", "large.bin")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("uploaded file missing: %v", err)
+	}
+	if info.Size() != size {
+		t.Fatalf("uploaded file size = %d, want %d", info.Size(), size)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	gotHead := make([]byte, len(head))
+	if _, err := io.ReadFull(file, gotHead); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotHead, head) {
+		t.Fatalf("first bytes = %q, want %q", gotHead, head)
+	}
+	if _, err := file.Seek(-int64(len(tail)), io.SeekEnd); err != nil {
+		t.Fatal(err)
+	}
+	gotTail := make([]byte, len(tail))
+	if _, err := io.ReadFull(file, gotTail); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotTail, tail) {
+		t.Fatalf("last bytes = %q, want %q", gotTail, tail)
+	}
+}
+
+// TestFileUploadAbortedRemovesPartialFile checks that a client abort in the
+// middle of a part does not leave a truncated destination file behind.
+func TestFileUploadAbortedRemovesPartialFile(t *testing.T) {
+	env := newTestEnv(t, 1, false)
+	pr, pw := io.Pipe()
+	writer := multipart.NewWriter(pw)
+	go func() {
+		part, err := writer.CreateFormFile("file", "partial.bin")
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		_, _ = part.Write(bytes.Repeat([]byte("x"), 32<<10))
+		// Abort instead of finishing the multipart body.
+		_ = pw.CloseWithError(fmt.Errorf("client aborted"))
+	}()
+
+	req, err := http.NewRequest(http.MethodPost, env.server.URL+"/api/v1/files/upload?path=abort", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+webuiTestKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("aborted upload request succeeded, want a client error")
+	}
+
+	// mkdirAllDir runs before the body is read, so the destination
+	// directory appearing proves the handler reached the upload.
+	dir := filepath.Join(env.workspace, "abort")
+	partial := filepath.Join(dir, "partial.bin")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("upload destination directory was never created")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for {
+		if _, statErr := os.Stat(partial); os.IsNotExist(statErr) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("partial file left behind after aborted upload")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestFilesMkdirUploadRenameDelete(t *testing.T) {
 	env := newTestEnv(t, 1, false)
 

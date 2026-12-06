@@ -138,16 +138,83 @@ export function mkdir(path: string): Promise<unknown> {
   return request('/api/v1/files/mkdir', jsonInit('POST', { path }));
 }
 
-/** POST /api/v1/files/upload?path=<dir> as multipart/form-data. */
-export function uploadFiles(dir: string, files: File[]): Promise<unknown> {
-  const form = new FormData();
-  for (const file of files) {
+export interface UploadProgressOptions {
+  onProgress?: (loaded: number, total: number) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * POST /api/v1/files/upload?path=<dir> for a single file, via
+ * XMLHttpRequest so upload progress is observable (fetch has no reliable
+ * upload-progress event). Aborts via `signal`; non-2xx responses reject
+ * with the server's JSON `error` message in an ApiError (status kept).
+ */
+export function uploadFileWithProgress(
+  dir: string,
+  file: File,
+  opts: UploadProgressOptions = {},
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/v1/files/upload?path=${encodeURIComponent(dir)}`);
+    xhr.withCredentials = true;
+
+    const signal = opts.signal;
+    const onAbort = () => xhr.abort();
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    if (signal) {
+      if (signal.aborted) {
+        reject(new DOMException('Upload cancelled', 'AbortError'));
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) opts.onProgress?.(event.loaded, event.total);
+    };
+    xhr.onload = () => {
+      cleanup();
+      let body: unknown;
+      try {
+        body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined;
+      } catch {
+        body = undefined;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(body);
+        return;
+      }
+      const message =
+        (body as { error?: string } | undefined)?.error ??
+        `Request failed (${xhr.status} ${xhr.statusText})`;
+      reject(new ApiError(message, xhr.status));
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new ApiError('Network error during upload', 0));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException('Upload cancelled', 'AbortError'));
+    };
+
+    const form = new FormData();
     form.append('file', file, file.name);
-  }
-  return request(`/api/v1/files/upload?path=${encodeURIComponent(dir)}`, {
-    method: 'POST',
-    body: form,
+    xhr.send(form);
   });
+}
+
+/**
+ * Upload several files to one directory, one request at a time, reusing
+ * the progress-capable single-file primitive. Returns each response body.
+ */
+export async function uploadFiles(dir: string, files: File[]): Promise<unknown[]> {
+  const results: unknown[] = [];
+  for (const file of files) {
+    results.push(await uploadFileWithProgress(dir, file));
+  }
+  return results;
 }
 
 export function renameFile(from: string, to: string): Promise<unknown> {

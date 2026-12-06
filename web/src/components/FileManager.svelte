@@ -8,11 +8,12 @@
     mkdir,
     parentPath,
     renameFile,
-    uploadFiles,
+    uploadFileWithProgress,
     writeFile,
     type FileEntry,
   } from '../lib/api';
-  import { collectExpandedPaths } from '../lib/fileKind';
+  import { collectExpandedPaths, formatSize as formatBytes } from '../lib/fileKind';
+  import { joinDropPath, resolveDropDir, uploadPercent } from '../lib/upload';
 
   let {
     selectedPath = null,
@@ -41,6 +42,246 @@
   let error = $state('');
   let busy = $state(false);
   let fileInput = $state<HTMLInputElement | null>(null);
+
+  // --- Upload queue -------------------------------------------------------
+
+  type UploadStatus = 'queued' | 'uploading' | 'done' | 'error' | 'cancelled';
+
+  interface UploadItem {
+    id: number;
+    file: File;
+    dir: string;
+    status: UploadStatus;
+    loaded: number;
+    total: number;
+    error: string;
+  }
+
+  let uploads = $state<UploadItem[]>([]);
+  let uploadRunning = $state(false);
+  let nextUploadId = 1;
+  // Not reactive: only touched imperatively while its XHR is in flight.
+  const uploadControllers = new Map<number, AbortController>();
+
+  function enqueueUploads(entries: { file: File; dir: string }[]) {
+    if (entries.length === 0) return;
+    for (const entry of entries) {
+      uploads.push({
+        id: nextUploadId++,
+        file: entry.file,
+        dir: entry.dir,
+        status: 'queued',
+        loaded: 0,
+        total: entry.file.size,
+        error: '',
+      });
+    }
+    void runUploads();
+  }
+
+  // Sequential runner: one XHR at a time, the next item starts when the
+  // previous one finishes (done, error or cancelled).
+  async function runUploads() {
+    if (uploadRunning) return;
+    uploadRunning = true;
+    try {
+      for (;;) {
+        const item = uploads.find((entry) => entry.status === 'queued');
+        if (!item) break;
+        const controller = new AbortController();
+        uploadControllers.set(item.id, controller);
+        item.status = 'uploading';
+        item.loaded = 0;
+        item.error = '';
+        try {
+          await uploadFileWithProgress(item.dir, item.file, {
+            signal: controller.signal,
+            onProgress: (loaded, total) => {
+              item.loaded = loaded;
+              item.total = total;
+            },
+          });
+          item.status = 'done';
+          item.loaded = item.file.size;
+          item.total = item.file.size;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            item.status = 'cancelled';
+          } else {
+            item.status = 'error';
+            item.error = err instanceof Error ? err.message : String(err);
+          }
+        } finally {
+          uploadControllers.delete(item.id);
+        }
+        if (item.status === 'done') {
+          try {
+            await refreshDir(item.dir);
+          } catch {
+            // The upload succeeded; a tree refresh failure must not turn
+            // it into an error (the next refresh picks the file up).
+          }
+        }
+      }
+    } finally {
+      uploadRunning = false;
+    }
+  }
+
+  function cancelUpload(item: UploadItem) {
+    if (item.status === 'queued') {
+      item.status = 'cancelled';
+    } else if (item.status === 'uploading') {
+      uploadControllers.get(item.id)?.abort();
+    }
+  }
+
+  function dismissUpload(item: UploadItem) {
+    if (item.status === 'queued' || item.status === 'uploading') return;
+    uploads = uploads.filter((entry) => entry.id !== item.id);
+  }
+
+  function uploadStatusLabel(item: UploadItem): string {
+    switch (item.status) {
+      case 'queued':
+        return 'Queued';
+      case 'uploading':
+        return 'Uploading';
+      case 'done':
+        return 'Done';
+      case 'error':
+        return 'Error';
+      case 'cancelled':
+        return 'Cancelled';
+    }
+  }
+
+  function uploadBarWidth(item: UploadItem): number {
+    // Indeterminate bar while uploading without a computable total.
+    if (item.status === 'uploading' && item.total <= 0) return 35;
+    return uploadPercent(item.loaded, item.total);
+  }
+
+  function uploadPercentLabel(item: UploadItem): string {
+    if (item.status === 'uploading' && item.total <= 0) return '…';
+    return `${uploadPercent(item.loaded, item.total)}%`;
+  }
+
+  // --- Drag and drop ------------------------------------------------------
+
+  let dragDepth = $state(0);
+  let dropDir = $state('');
+  let dropRow = $state('');
+  const dragActive = $derived(dragDepth > 0);
+
+  function hasFiles(event: DragEvent): boolean {
+    const types = event.dataTransfer?.types;
+    return types ? Array.from(types).includes('Files') : false;
+  }
+
+  function updateDropTarget(event: DragEvent) {
+    const row = ((event.target as HTMLElement | null)?.closest?.(
+      '[data-drop-path]',
+    ) ?? null) as HTMLElement | null;
+    const path = row?.dataset.dropPath ?? '';
+    const isDir = row?.dataset.dropIsDir === 'true';
+    dropRow = row ? path : '';
+    dropDir = resolveDropDir(row ? { path, isDir } : null, currentDir);
+  }
+
+  function resetDrag() {
+    dragDepth = 0;
+    dropDir = '';
+    dropRow = '';
+  }
+
+  function onDragEnter(event: DragEvent) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    updateDropTarget(event);
+  }
+
+  function onDragOver(event: DragEvent) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    updateDropTarget(event);
+  }
+
+  function onDragLeave(event: DragEvent) {
+    if (!hasFiles(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) resetDrag();
+  }
+
+  async function onDrop(event: DragEvent) {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    const targetDir = dropDir || currentDir;
+    const dataTransfer = event.dataTransfer;
+    // The DataTransfer is only readable during the event, so capture
+    // everything synchronously before awaiting the directory walk.
+    const items = dataTransfer ? Array.from(dataTransfer.items) : [];
+    const files = dataTransfer ? Array.from(dataTransfer.files) : [];
+    resetDrag();
+
+    let entries: { file: File; dir: string }[] = [];
+    if (
+      items.some(
+        (item) => item.kind === 'file' && typeof item.webkitGetAsEntry === 'function',
+      )
+    ) {
+      entries = await collectDroppedEntries(items, targetDir);
+    }
+    if (entries.length === 0) {
+      entries = files.map((file) => ({ file, dir: targetDir }));
+    }
+    enqueueUploads(entries);
+  }
+
+  /**
+   * Walk dropped files/directories with webkitGetAsEntry so a folder drop
+   * uploads every file under it, preserving the relative subdirectory
+   * (`dir = join(dropDir, relativeSubdir)`). The server's PathGuard still
+   * resolves every destination path.
+   */
+  async function collectDroppedEntries(
+    items: DataTransferItem[],
+    dir: string,
+  ): Promise<{ file: File; dir: string }[]> {
+    // Entries must be obtained synchronously, before the first await.
+    const entries = items
+      .filter((item) => item.kind === 'file')
+      .map((item) =>
+        typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null,
+      )
+      .filter((entry): entry is FileSystemEntry => entry !== null);
+
+    const out: { file: File; dir: string }[] = [];
+    const walk = async (entry: FileSystemEntry, target: string): Promise<void> => {
+      if (entry.isFile) {
+        const file = await new Promise<File>((resolve, reject) =>
+          (entry as FileSystemFileEntry).file(resolve, reject),
+        );
+        out.push({ file, dir: target });
+        return;
+      }
+      if (entry.isDirectory) {
+        const reader = (entry as FileSystemDirectoryEntry).createReader();
+        const subdir = joinDropPath(target, entry.name);
+        for (;;) {
+          const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+            reader.readEntries(resolve, reject),
+          );
+          if (batch.length === 0) break;
+          for (const child of batch) await walk(child, subdir);
+        }
+      }
+    };
+    for (const entry of entries) await walk(entry, dir);
+    return out;
+  }
 
   function toNode(entry: FileEntry): Node {
     return { ...entry, expanded: false, loaded: false, children: [] };
@@ -189,18 +430,11 @@
     }
   }
 
-  async function onUpload(event: Event) {
+  function onUpload(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const files = input.files ? Array.from(input.files) : [];
     input.value = '';
-    if (files.length === 0) return;
-    error = '';
-    try {
-      await uploadFiles(currentDir, files);
-      await refreshDir(currentDir);
-    } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
-    }
+    enqueueUploads(files.map((file) => ({ file, dir: currentDir })));
   }
 
   async function renameNode(node: Node) {
@@ -279,9 +513,31 @@
       error = err instanceof Error ? err.message : String(err);
     }
   });
+
+  // Guard the whole window while file drags are in progress so dropping
+  // outside the manager cannot make the browser navigate to/open the file.
+  onMount(() => {
+    const guardDrag = (event: DragEvent) => {
+      if (hasFiles(event)) event.preventDefault();
+    };
+    window.addEventListener('dragover', guardDrag);
+    window.addEventListener('drop', guardDrag);
+    return () => {
+      window.removeEventListener('dragover', guardDrag);
+      window.removeEventListener('drop', guardDrag);
+    };
+  });
 </script>
 
-<div class="manager">
+<div
+  class="manager"
+  role="region"
+  aria-label="File manager"
+  ondragenter={onDragEnter}
+  ondragover={onDragOver}
+  ondragleave={onDragLeave}
+  ondrop={onDrop}
+>
   <div class="toolbar">
     <span class="title">Files</span>
     <button type="button" title="Refresh" onclick={() => void refresh()} disabled={busy}>↻</button>
@@ -294,11 +550,49 @@
   {#if error}
     <p class="error" role="alert">{error}</p>
   {/if}
+  {#if uploads.length > 0}
+    <div class="uploads" aria-label="Upload queue">
+      {#each uploads as item (item.id)}
+        <div class="upload" class:upload-failed={item.status === 'error'}>
+          <div class="upload-head">
+            <span class="upload-name" title={item.file.name}>{item.file.name}</span>
+            <span class="upload-status">{uploadStatusLabel(item)}</span>
+            {#if item.status === 'queued' || item.status === 'uploading'}
+              <button type="button" title="Cancel upload" onclick={() => cancelUpload(item)}>Cancel</button>
+            {:else}
+              <button type="button" title="Dismiss" onclick={() => dismissUpload(item)}>×</button>
+            {/if}
+          </div>
+          <div class="upload-dir" title={item.dir}>{item.dir}</div>
+          <div
+            class="upload-bar"
+            class:indeterminate={item.status === 'uploading' && item.total <= 0}
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={uploadPercent(item.loaded, item.total)}
+          >
+            <div class="upload-bar-fill" style="width: {uploadBarWidth(item)}%"></div>
+          </div>
+          <div class="upload-meta">
+            <span>{uploadPercentLabel(item)}</span>
+            <span>{formatBytes(item.loaded)} / {item.total > 0 ? formatBytes(item.total) : '?'}</span>
+          </div>
+          {#if item.error}
+            <p class="upload-error" role="alert">{item.error}</p>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
   <div class="tree">
     {#each rows as { node, depth } (node.path)}
       <div
         class="row"
         class:selected={selectedPath === node.path}
+        class:drop-target={dragActive && dropRow === node.path && node.is_dir}
+        data-drop-path={node.path}
+        data-drop-is-dir={node.is_dir ? 'true' : 'false'}
         style="padding-left: {0.35 + depth * 1.1}rem"
         role="button"
         tabindex="0"
@@ -349,6 +643,11 @@
       <p class="muted">Empty folder.</p>
     {/if}
   </div>
+  {#if dragActive}
+    <div class="drop-overlay" aria-hidden="true">
+      <span class="drop-label">Drop to upload to {dropDir}</span>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -357,6 +656,7 @@
     flex-direction: column;
     height: 100%;
     min-height: 0;
+    position: relative;
   }
   .toolbar {
     display: flex;
@@ -438,5 +738,115 @@
   .muted {
     color: #9a9a9a;
     padding: 0.5rem;
+  }
+  .uploads {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding: 0.4rem 0.5rem;
+    max-height: 40%;
+    overflow: auto;
+    border-bottom: 1px solid #2a2a2a;
+  }
+  .upload {
+    border: 1px solid #333;
+    border-radius: 3px;
+    padding: 0.3rem 0.4rem;
+    font-size: 0.76rem;
+    background: #1d1d1d;
+  }
+  .upload-failed {
+    border-color: #6b2a2a;
+  }
+  .upload-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .upload-name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .upload-status {
+    margin-left: auto;
+    color: #9a9a9a;
+    white-space: nowrap;
+  }
+  .upload-head button {
+    font-size: 0.72rem;
+    padding: 0 0.3rem;
+  }
+  .upload-dir {
+    color: #8a8a8a;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.7rem;
+  }
+  .upload-bar {
+    height: 5px;
+    margin: 0.25rem 0;
+    background: #333;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .upload-bar-fill {
+    height: 100%;
+    background: #4c8bf5;
+    transition: width 0.15s linear;
+  }
+  .upload-bar.indeterminate .upload-bar-fill {
+    animation: upload-indeterminate 1.1s ease-in-out infinite;
+  }
+  @keyframes upload-indeterminate {
+    0% {
+      margin-left: -35%;
+    }
+    100% {
+      margin-left: 100%;
+    }
+  }
+  .upload-meta {
+    display: flex;
+    justify-content: space-between;
+    color: #8a8a8a;
+    font-size: 0.7rem;
+  }
+  .upload-error {
+    color: #ff8787;
+    margin: 0.2rem 0 0;
+    font-size: 0.72rem;
+    white-space: normal;
+  }
+  .row.drop-target {
+    outline: 1px dashed #4c8bf5;
+    outline-offset: -1px;
+    background: #1f3350;
+  }
+  .drop-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(20, 40, 70, 0.45);
+    border: 2px dashed #4c8bf5;
+    border-radius: 4px;
+  }
+  .drop-label {
+    padding: 0.5rem 0.8rem;
+    background: #14233a;
+    border: 1px solid #4c8bf5;
+    border-radius: 4px;
+    color: #dbe9ff;
+    font-size: 0.85rem;
+    max-width: 90%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>
