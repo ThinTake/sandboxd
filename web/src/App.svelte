@@ -1,0 +1,139 @@
+<script lang="ts">
+  import AuthGate from './components/AuthGate.svelte';
+  import FileManager from './components/FileManager.svelte';
+  import FileEditor from './components/FileEditor.svelte';
+  import TerminalTabs from './components/TerminalTabs.svelte';
+  import { logout } from './lib/api';
+
+  let selectedPath = $state<string | null>(null);
+  let terminalHeight = $state(320);
+  let dragging = $state(false);
+
+  function onSelect(path: string | null) {
+    selectedPath = path;
+  }
+
+  async function signOut() {
+    try {
+      await logout();
+    } catch {
+      // Reload regardless: the gate will re-check status.
+    }
+    window.location.reload();
+  }
+
+  function startTerminalResize(event: PointerEvent) {
+    event.preventDefault();
+    dragging = true;
+    const startY = event.clientY;
+    const startHeight = terminalHeight;
+    const onMove = (moveEvent: PointerEvent) => {
+      // Dragging the divider up grows the terminal pane.
+      const next = startHeight + (startY - moveEvent.clientY);
+      terminalHeight = Math.max(140, Math.min(next, window.innerHeight - 220));
+    };
+    const onUp = () => {
+      dragging = false;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+</script>
+
+<AuthGate>
+  <div class="shell">
+    <header class="topbar">
+      <span class="brand">sandboxd</span>
+      <button type="button" onclick={() => void signOut()}>Sign out</button>
+    </header>
+    <div class="main">
+      <aside class="left">
+        <FileManager {selectedPath} {onSelect} />
+      </aside>
+      <section class="right">
+        <div class="editor-pane">
+          <FileEditor path={selectedPath} />
+        </div>
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          class="splitter"
+          class:dragging
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize terminal pane"
+          tabindex="0"
+          onpointerdown={startTerminalResize}
+          onkeydown={(e) => {
+            if (e.key === 'ArrowUp') terminalHeight = Math.min(terminalHeight + 16, window.innerHeight - 220);
+            if (e.key === 'ArrowDown') terminalHeight = Math.max(140, terminalHeight - 16);
+          }}
+        ></div>
+        <div class="terminal-pane" style="height: {terminalHeight}px">
+          <TerminalTabs />
+        </div>
+      </section>
+    </div>
+  </div>
+</AuthGate>
+
+<style>
+  .shell {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.4rem 0.7rem;
+    border-bottom: 1px solid #333;
+    background: #1b1b1b;
+  }
+  .brand {
+    font-weight: 700;
+  }
+  .main {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  .left {
+    width: 330px;
+    flex: none;
+    border-right: 1px solid #333;
+    min-height: 0;
+    background: #1a1a1a;
+  }
+  .right {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+  }
+  .editor-pane {
+    flex: 1;
+    min-height: 120px;
+  }
+  .splitter {
+    height: 7px;
+    flex: none;
+    cursor: row-resize;
+    background: #2b2b2b;
+    border-top: 1px solid #3d3d3d;
+    border-bottom: 1px solid #3d3d3d;
+    touch-action: none;
+  }
+  .splitter:hover,
+  .splitter.dragging {
+    background: #4a6fa5;
+  }
+  .terminal-pane {
+    flex: none;
+    min-height: 140px;
+  }
+</style>

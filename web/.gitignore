@@ -1,0 +1,25 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+# NOTE: no `dist` entry here — the Vite build outputs to
+# ../internal/webui/dist, which is committed on purpose (see repo-root
+# .gitignore). web/dist-ssr is ignored by the root .gitignore.
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

@@ -1,0 +1,7 @@
+# Frontend dependencies and build junk. Note: internal/webui/dist is
+# intentionally NOT ignored — the built bundle is committed so that
+# `go build ./...` works from a fresh checkout without Node.
+web/node_modules/
+web/*.local
+web/dist-ssr/
+*.log

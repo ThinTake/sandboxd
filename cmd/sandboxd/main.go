@@ -242,6 +242,11 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*rout
 		api.Register(mux, func(next http.Handler) http.Handler {
 			return auth.RequireAuth(authenticator, next)
 		})
+		// Phase 5: serve the embedded Svelte bundle under /ui/ (and redirect
+		// / -> /ui/). Static assets are intentionally unauthenticated; the
+		// /api/v1/* routes above stay behind RequireAuth. When the web UI is
+		// disabled neither route is mounted, so /ui/ 404s like the APIs.
+		api.RegisterStatic(mux)
 		state.terminals = terminals
 	}
 

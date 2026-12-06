@@ -1,9 +1,13 @@
 package main
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/yourorg/sandboxd/internal/webui"
 )
 
 func TestWebUIRoutesAbsentWhenDisabled(t *testing.T) {
@@ -23,6 +27,10 @@ func TestWebUIRoutesAbsentWhenDisabled(t *testing.T) {
 		{http.MethodGet, "/api/v1/terminals/abc/ws"},
 		{http.MethodGet, "/api/v1/files"},
 		{http.MethodGet, "/api/v1/files/content?path=x"},
+		// Phase 5: the static UI is absent too when the web UI is disabled.
+		{http.MethodGet, "/ui/"},
+		{http.MethodGet, "/ui/assets/index.js"},
+		{http.MethodGet, "/"},
 	}
 	for _, tt := range requests {
 		req := httptest.NewRequest(tt.method, tt.path, nil)
@@ -58,5 +66,71 @@ func TestWebUIRoutesRequireAuthWhenEnabled(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("GET /api/v1/terminals with auth status = %d, want 200", rec.Code)
+	}
+}
+
+// Phase 5: with the web UI enabled the embedded bundle is served at /ui/
+// without authentication (the SPA shell holds no secrets), / redirects to
+// /ui/, and the API routes mounted alongside it still require auth.
+func TestStaticUIWhenEnabled(t *testing.T) {
+	cfg := testConfig()
+	cfg.Tools.WebUI.Enabled = true
+	handler, err := newRouter(cfg)
+	if err != nil {
+		t.Fatalf("newRouter() error = %v", err)
+	}
+
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+
+	if rec := get("/"); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/ui/" {
+		t.Fatalf("GET / status = %d Location = %q, want 302 to /ui/", rec.Code, rec.Header().Get("Location"))
+	}
+
+	rec := get("/ui/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /ui/ status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("GET /ui/ Content-Type = %q, want text/html", ct)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `id="app"`) || !strings.Contains(body, "/ui/assets/") {
+		t.Fatalf("GET /ui/ body missing app mount or asset refs: %.200q", body)
+	}
+
+	// A real JS asset from the bundle serves with a javascript content type.
+	var jsAsset string
+	_ = fs.WalkDir(webui.DistFS, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".js") && jsAsset == "" {
+			jsAsset = p
+		}
+		return nil
+	})
+	if jsAsset == "" {
+		t.Fatal("embedded bundle has no .js asset")
+	}
+	rec = get("/ui/" + jsAsset)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /ui/%s status = %d, want 200", jsAsset, rec.Code)
+	}
+	if ct := strings.ToLower(rec.Header().Get("Content-Type")); !strings.Contains(ct, "javascript") {
+		t.Fatalf("GET /ui/%s Content-Type = %q, want a javascript type", jsAsset, ct)
+	}
+
+	// SPA fallback for an unknown client-side route.
+	rec = get("/ui/some/client/route")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="app"`) {
+		t.Fatalf("GET /ui/some/client/route status = %d, want 200 index.html", rec.Code)
+	}
+
+	// The API next to the static UI still requires authentication.
+	if rec := get("/api/v1/terminals"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/terminals without auth status = %d, want 401", rec.Code)
+	}
+	if rec := get("/api/v1/files"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/files without auth status = %d, want 401", rec.Code)
 	}
 }

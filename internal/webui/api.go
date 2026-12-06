@@ -1,6 +1,5 @@
 // Package webui hosts the web-facing REST API and terminal websocket used by
-// the Svelte UI. The UI bundle itself is added in Phase 5; this package
-// compiles without a built frontend.
+// the Svelte UI, plus the embedded UI bundle itself (see embed.go).
 package webui
 
 import (
