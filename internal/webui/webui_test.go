@@ -64,6 +64,13 @@ func testShellBin(t *testing.T) string {
 
 func newTestEnv(t *testing.T, maxTabs int, allowExternal bool) *testEnv {
 	t.Helper()
+	return newTestEnvWithUploadLimit(t, maxTabs, allowExternal, 0)
+}
+
+// newTestEnvWithUploadLimit is newTestEnv with a per-file upload cap
+// (0 = unlimited).
+func newTestEnvWithUploadLimit(t *testing.T, maxTabs int, allowExternal bool, maxUploadBytes int64) *testEnv {
+	t.Helper()
 	workspace := t.TempDir()
 	manager := terminal.NewManager(terminal.Options{
 		ShellBin:           testShellBin(t),
@@ -72,8 +79,9 @@ func newTestEnv(t *testing.T, maxTabs int, allowExternal bool) *testEnv {
 		MaxTabs:            maxTabs,
 	})
 	api, err := New(Options{
-		Terminals: manager,
-		PathGuard: files.NewPathGuard(workspace, allowExternal),
+		Terminals:      manager,
+		PathGuard:      files.NewPathGuard(workspace, allowExternal),
+		MaxUploadBytes: maxUploadBytes,
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -950,6 +958,48 @@ func TestFileUploadLargerThan64MiB(t *testing.T) {
 	}
 	if !bytes.Equal(gotTail, tail) {
 		t.Fatalf("last bytes = %q, want %q", gotTail, tail)
+	}
+}
+
+// TestFileUploadMaxSize checks the optional per-file cap: a file exactly at
+// the limit is accepted (multipart overhead does not count), a file over it
+// gets 413 naming the limit, and no partial destination remains on disk.
+func TestFileUploadMaxSize(t *testing.T) {
+	const limit = 1 << 20
+	env := newTestEnvWithUploadLimit(t, 1, false, limit)
+
+	// Exactly at the limit: still 201, proving the cap is per file and not a
+	// total-body limit that multipart framing would eat into.
+	atLimit := strings.Repeat("a", limit)
+	body, contentType := multipartUpload(t, "at-limit.bin", atLimit)
+	resp := env.request(t, http.MethodPost, "/api/v1/files/upload?path=limited", body, contentType, true)
+	if resp.StatusCode != http.StatusCreated {
+		respBody, _ := io.ReadAll(resp.Body)
+		t.Fatalf("at-limit upload status = %d, want 201: %s", resp.StatusCode, respBody)
+	}
+	uploaded, err := os.ReadFile(filepath.Join(env.workspace, "limited", "at-limit.bin"))
+	if err != nil {
+		t.Fatalf("at-limit file missing: %v", err)
+	}
+	if len(uploaded) != limit {
+		t.Fatalf("at-limit file size = %d, want %d", len(uploaded), limit)
+	}
+
+	// Over the limit by a small margin so the server can drain the rest of
+	// the connection after responding early.
+	over := strings.Repeat("b", limit+64<<10)
+	body, contentType = multipartUpload(t, "over.bin", over)
+	resp = env.request(t, http.MethodPost, "/api/v1/files/upload?path=limited", body, contentType, true)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		respBody, _ := io.ReadAll(resp.Body)
+		t.Fatalf("over-limit upload status = %d, want 413: %s", resp.StatusCode, respBody)
+	}
+	respBody, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(respBody), "max upload size") || !strings.Contains(string(respBody), fmt.Sprintf("%d", limit)) {
+		t.Errorf("over-limit error = %q, want it to mention max upload size and %d", respBody, limit)
+	}
+	if _, err := os.Stat(filepath.Join(env.workspace, "limited", "over.bin")); !os.IsNotExist(err) {
+		t.Fatalf("over-limit partial file left on disk: err = %v", err)
 	}
 }
 

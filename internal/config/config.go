@@ -48,6 +48,7 @@ const (
 
 	EnvToolsWebUIEnabled         = "SANDBOX_TOOLS_WEB_UI_ENABLED"
 	EnvToolsWebUIMaxTerminalTabs = "SANDBOX_TOOLS_WEB_UI_MAX_TERMINAL_TABS"
+	EnvToolsWebUIMaxUploadBytes  = "SANDBOX_TOOLS_WEB_UI_MAX_UPLOAD_BYTES"
 )
 
 // Config is the root of the sandboxd configuration tree. Its shape mirrors
@@ -100,10 +101,11 @@ type CodeConfig struct {
 	Runtimes         []string `yaml:"runtimes"`
 }
 
-// WebUIConfig configures the embedded web UI and PTY terminal tabs.
+// WebUIConfig configures the embedded web UI, PTY terminal tabs, and uploads.
 type WebUIConfig struct {
-	Enabled         bool `yaml:"enabled"`
-	MaxTerminalTabs int  `yaml:"max_terminal_tabs"`
+	Enabled         bool  `yaml:"enabled"`
+	MaxTerminalTabs int   `yaml:"max_terminal_tabs"`
+	MaxUploadBytes  int64 `yaml:"max_upload_bytes"` // per-file upload cap; 0 means unlimited
 }
 
 // Default returns the built-in configuration (matching config.example.yaml).
@@ -137,6 +139,7 @@ func Default() *Config {
 			WebUI: WebUIConfig{
 				Enabled:         true,
 				MaxTerminalTabs: 10,
+				MaxUploadBytes:  0, // unlimited
 			},
 		},
 	}
@@ -205,6 +208,9 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Server.WorkspaceDir) == "" {
 		return errors.New("config: server.workspace_dir must not be empty")
+	}
+	if c.Tools.WebUI.MaxUploadBytes < 0 {
+		return fmt.Errorf("config: tools.web_ui.max_upload_bytes must not be negative (got %d; 0 means unlimited)", c.Tools.WebUI.MaxUploadBytes)
 	}
 	return nil
 }
@@ -301,6 +307,11 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 			return err
 		}
 	}
+	if v, ok := lookup(EnvToolsWebUIMaxUploadBytes); ok {
+		if err := setInt64(&c.Tools.WebUI.MaxUploadBytes, EnvToolsWebUIMaxUploadBytes, v); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -316,6 +327,15 @@ func setBool(dst *bool, name, value string) error {
 
 func setInt(dst *int, name, value string) error {
 	parsed, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return fmt.Errorf("config: %s=%q is not an integer: %w", name, value, err)
+	}
+	*dst = parsed
+	return nil
+}
+
+func setInt64(dst *int64, name, value string) error {
+	parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 	if err != nil {
 		return fmt.Errorf("config: %s=%q is not an integer: %w", name, value, err)
 	}

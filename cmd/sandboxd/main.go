@@ -234,8 +234,9 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*rout
 			MaxTabs:            cfg.Tools.WebUI.MaxTerminalTabs,
 		})
 		api, err := webui.New(webui.Options{
-			Terminals: terminals,
-			PathGuard: files.NewPathGuard(cfg.Server.WorkspaceDir, cfg.Tools.Files.AllowExternalPaths),
+			Terminals:      terminals,
+			PathGuard:      files.NewPathGuard(cfg.Server.WorkspaceDir, cfg.Tools.Files.AllowExternalPaths),
+			MaxUploadBytes: cfg.Tools.WebUI.MaxUploadBytes,
 		})
 		if err != nil {
 			_ = mcpServer.Shutdown(context.Background())

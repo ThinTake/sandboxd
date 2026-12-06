@@ -21,6 +21,9 @@ type Options struct {
 	// OriginPatterns enables additional cross-origin websocket clients. The
 	// request host is always allowed, which covers the same-origin Svelte UI.
 	OriginPatterns []string
+	// MaxUploadBytes caps each uploaded file (not the whole multipart body).
+	// Zero means unlimited.
+	MaxUploadBytes int64
 	// InsecureSkipVerify disables websocket origin checks. Leave false outside
 	// tests; it is exposed only for embedders that terminate their own auth.
 	InsecureSkipVerify bool
@@ -28,9 +31,10 @@ type Options struct {
 
 // API owns the web UI HTTP handlers.
 type API struct {
-	terminals     *terminal.Manager
-	guard         *files.PathGuard
-	acceptOptions websocket.AcceptOptions
+	terminals      *terminal.Manager
+	guard          *files.PathGuard
+	maxUploadBytes int64
+	acceptOptions  websocket.AcceptOptions
 }
 
 // New validates dependencies and builds the API.
@@ -42,8 +46,9 @@ func New(opts Options) (*API, error) {
 		return nil, errors.New("webui: path guard is required")
 	}
 	return &API{
-		terminals: opts.Terminals,
-		guard:     opts.PathGuard,
+		terminals:      opts.Terminals,
+		guard:          opts.PathGuard,
+		maxUploadBytes: opts.MaxUploadBytes,
 		acceptOptions: websocket.AcceptOptions{
 			OriginPatterns:     opts.OriginPatterns,
 			InsecureSkipVerify: opts.InsecureSkipVerify,

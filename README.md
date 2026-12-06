@@ -137,6 +137,7 @@ Precedence: **built-in defaults → YAML file → `SANDBOX_*` environment variab
 | Code runtimes (comma-separated) | `tools.code.runtimes` | `SANDBOX_TOOLS_CODE_RUNTIMES` | `python3,node,go,rust,bash` |
 | Web UI enabled | `tools.web_ui.enabled` | `SANDBOX_TOOLS_WEB_UI_ENABLED` | `true` |
 | Max terminal tabs | `tools.web_ui.max_terminal_tabs` | `SANDBOX_TOOLS_WEB_UI_MAX_TERMINAL_TABS` | `10` |
+| Max upload size per file (bytes, `0` = unlimited) | `tools.web_ui.max_upload_bytes` | `SANDBOX_TOOLS_WEB_UI_MAX_UPLOAD_BYTES` | `0` |
 
 Disabling a tool group removes its tools from MCP `tools/list` entirely
 (e.g. `SANDBOX_TOOLS_CODE_ENABLED=false` removes `code_run`). Disabling the web
@@ -315,8 +316,9 @@ JSON request/response bodies throughout.
 parent component exists as a file it is rejected with 400 and nothing is
 written). `POST /files/mkdir` likewise creates nested directories, and
 `POST /files/upload` creates its destination directory if needed and
-streams each file straight to disk with no size cap (a failed or aborted
-upload removes its partial file).
+streams each file straight to disk with no cap by default; set
+`max_upload_bytes` to limit the per-file upload size (413 beyond it). A
+failed or aborted upload removes its partial file.
 
 Terminal WebSocket protocol: **binary frames** are raw terminal I/O in both
 directions; **text frames** are JSON control — client→server

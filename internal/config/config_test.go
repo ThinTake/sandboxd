@@ -37,7 +37,7 @@ func TestDefault(t *testing.T) {
 	if want := []string{"python3", "node", "go", "rust", "bash"}; !reflect.DeepEqual(cfg.Tools.Code.Runtimes, want) {
 		t.Errorf("runtimes = %v, want %v", cfg.Tools.Code.Runtimes, want)
 	}
-	if !cfg.Tools.WebUI.Enabled || cfg.Tools.WebUI.MaxTerminalTabs != 10 {
+	if !cfg.Tools.WebUI.Enabled || cfg.Tools.WebUI.MaxTerminalTabs != 10 || cfg.Tools.WebUI.MaxUploadBytes != 0 {
 		t.Errorf("unexpected web_ui defaults: %+v", cfg.Tools.WebUI)
 	}
 }
@@ -142,9 +142,10 @@ func TestLoadWithEnvOverrides(t *testing.T) {
 			env: map[string]string{
 				EnvToolsWebUIEnabled:         "false",
 				EnvToolsWebUIMaxTerminalTabs: "3",
+				EnvToolsWebUIMaxUploadBytes:  "1048576",
 			},
 			check: func(t *testing.T, cfg *Config) {
-				if cfg.Tools.WebUI.Enabled || cfg.Tools.WebUI.MaxTerminalTabs != 3 {
+				if cfg.Tools.WebUI.Enabled || cfg.Tools.WebUI.MaxTerminalTabs != 3 || cfg.Tools.WebUI.MaxUploadBytes != 1<<20 {
 					t.Errorf("web_ui overrides not applied: %+v", cfg.Tools.WebUI)
 				}
 			},
@@ -196,6 +197,7 @@ tools:
     runtimes: ["python3"]
   web_ui:
     max_terminal_tabs: 2
+    max_upload_bytes: 4096
 `
 	if err := os.WriteFile(path, []byte(yamlDoc), 0o600); err != nil {
 		t.Fatal(err)
@@ -206,6 +208,7 @@ tools:
 		EnvToolsFilesEnabled:        "true",
 		EnvToolsWebUIEnabled:        "false",
 		EnvToolsShellMaxOutputBytes: "2048",
+		EnvToolsWebUIMaxUploadBytes: "8192",
 	}))
 	if err != nil {
 		t.Fatalf("LoadWithEnv() error = %v", err)
@@ -231,6 +234,9 @@ tools:
 	}
 	if cfg.Tools.WebUI.Enabled || cfg.Tools.WebUI.MaxTerminalTabs != 2 {
 		t.Errorf("web_ui config = %+v", cfg.Tools.WebUI)
+	}
+	if cfg.Tools.WebUI.MaxUploadBytes != 8192 {
+		t.Errorf("env should override YAML max_upload_bytes: got %d, want 8192", cfg.Tools.WebUI.MaxUploadBytes)
 	}
 }
 
@@ -267,6 +273,16 @@ func TestLoadErrors(t *testing.T) {
 			wantErr: "not an integer",
 		},
 		{
+			name:    "invalid max upload bytes",
+			env:     map[string]string{EnvAuthMode: "none", EnvToolsWebUIMaxUploadBytes: "1MiB"},
+			wantErr: "not an integer",
+		},
+		{
+			name:    "negative max upload bytes",
+			env:     map[string]string{EnvAuthMode: "none", EnvToolsWebUIMaxUploadBytes: "-1"},
+			wantErr: "max_upload_bytes",
+		},
+		{
 			name:    "empty listen",
 			env:     map[string]string{EnvAuthMode: "none", EnvServerListen: " "},
 			wantErr: "server.listen",
@@ -289,6 +305,22 @@ func TestLoadErrors(t *testing.T) {
 				t.Errorf("error = %q, want substring %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadRejectsNegativeMaxUploadBytesFromYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	doc := "auth:\n  mode: \"none\"\ntools:\n  web_ui:\n    max_upload_bytes: -5\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := LoadWithEnv(path, lookupFrom(map[string]string{}))
+	if err == nil {
+		t.Fatal("LoadWithEnv() error = nil, want error")
+	}
+	if !strings.Contains(err.Error(), "max_upload_bytes") {
+		t.Errorf("error = %q, want substring %q", err, "max_upload_bytes")
 	}
 }
 

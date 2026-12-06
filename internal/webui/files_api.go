@@ -275,10 +275,11 @@ func (a *API) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Uploads are streamed straight to disk below, so there is no size
-	// cap: the authenticated user can already write arbitrary files
-	// through the shell/write tools, and a multipart-body limit only
-	// breaks legitimately large uploads.
+	// Uploads are streamed straight to disk below. There is deliberately
+	// no total-body MaxBytesReader cap: the optional limit
+	// (tools.web_ui.max_upload_bytes) is per file, so multipart overhead
+	// never counts against it, and zero means unlimited. A multipart-body
+	// limit would only break legitimately large uploads.
 	reader, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "multipart upload required: "+err.Error())
@@ -324,7 +325,15 @@ func (a *API) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			writeFileError(w, err)
 			return
 		}
-		_, copyErr := io.Copy(file, part)
+		var written int64
+		var copyErr error
+		if a.maxUploadBytes > 0 {
+			// Read one byte past the limit so an oversized part is detected
+			// without buffering it: the extra byte only signals the overflow.
+			written, copyErr = io.Copy(file, io.LimitReader(part, a.maxUploadBytes+1))
+		} else {
+			written, copyErr = io.Copy(file, part)
+		}
 		closeErr := file.Close()
 		_ = part.Close()
 		if copyErr != nil {
@@ -334,6 +343,12 @@ func (a *API) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			// delivered by writeBodyReadError.
 			_ = os.Remove(destination)
 			writeBodyReadError(w, copyErr)
+			return
+		}
+		if a.maxUploadBytes > 0 && written > a.maxUploadBytes {
+			_ = os.Remove(destination)
+			writeError(w, http.StatusRequestEntityTooLarge,
+				fmt.Sprintf("uploaded file exceeds max upload size (%d bytes)", a.maxUploadBytes))
 			return
 		}
 		if closeErr != nil {
