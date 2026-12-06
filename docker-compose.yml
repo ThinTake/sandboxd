@@ -15,10 +15,15 @@ services:
     restart: unless-stopped
     ports:
       # Loopback-only by default: reach the UI/MCP from this host only.
-      - "127.0.0.1:${SANDBOX_PORT:-8080}:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       SANDBOX_API_KEY: "${SANDBOX_API_KEY:-dev-change-me-change-before-real-use}"
+      # Config file mounted below; env overrides (above) still win over YAML.
+      SANDBOX_CONFIG: /etc/sandboxd/config.yaml
     volumes:
+      # Example config (edit it — or point the left side at your own file,
+      # e.g. ./my-config.yaml). Applied on next `docker compose up -d`.
+      - ./config.example.yaml:/etc/sandboxd/config.yaml:ro
       # Workspace persists across `docker compose down` (named volume).
       - sandboxd-workspace:/workspace
     healthcheck:

@@ -43,7 +43,10 @@ use `-v C:\path\to\workspace:/workspace` instead of the named volume.
 
 Or with Docker Compose ([`docker-compose.yml`](docker-compose.yml) — builds the
 image, publishes loopback `8080` (override with `SANDBOX_PORT`), persists the
-workspace in a named volume, and health-checks `/healthz`):
+workspace in a named volume, health-checks `/healthz`, and mounts
+[`config.example.yaml`](config.example.yaml) as `/etc/sandboxd/config.yaml`
+(edit that file — or point the mount at your own `./my-config.yaml` — then
+`docker compose up -d` to apply; `SANDBOX_*` env vars still override YAML):
 
 ```bash
 SANDBOX_API_KEY='replace-with-a-long-random-secret' docker compose up --build -d
