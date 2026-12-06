@@ -28,13 +28,17 @@
   // TS/CSS/HTML deliberately use the basic tokenizers only — no service
   // workers for those.
   import 'monaco-editor/language/json/monaco.contribution';
-  import { downloadFile, readFile, writeFile } from '../lib/api';
+  import { ApiError, downloadFile, listFiles, parentPath, readFile, writeFile } from '../lib/api';
   import {
     baseName,
     classifyFile,
     extensionOf,
     formatSize,
+    initialLoadPlan,
+    isPathUnderDir,
     languageForPath,
+    mimeForPath,
+    retargetPathOnRename,
     type FileKind,
   } from '../lib/fileKind';
 
@@ -50,13 +54,34 @@
 
   let {
     path = null,
+    openRequest = undefined,
     revealRequest = null,
+    onActivePathChange = undefined,
+    renameRequest = null,
+    deleteRequest = null,
   }: {
+    // Legacy open trigger: when a parent supplies `openRequest` (App does),
+    // opening is driven by that nonce instead and `path` is ignored for
+    // opening, so App can mirror the active tab back into it (FileManager
+    // highlight) without re-opening tabs. Without `openRequest`, setting
+    // `path` opens-or-activates as before.
     path?: string | null;
+    // Bumped by App on every FileManager selection (and terminal link
+    // click): open-or-activate `path` even when the path string the parent
+    // passes via `path` is unchanged (re-clicking the selected file, or a
+    // file whose tab was closed/backgrounded, must still reopen it).
+    openRequest?: { path: string; nonce: number } | null;
     // Set by App when a terminal file-path link is clicked: open/reveal
     // `path` (via the `path` prop) and jump to `line`. The nonce makes a
     // repeat click on the same file/line re-trigger the jump.
     revealRequest?: { path: string; line?: number; nonce: number } | null;
+    // Reports the active tab path (or null when no tab remains) so App can
+    // keep the FileManager highlight in sync with editor tab switches and
+    // closes.
+    onActivePathChange?: (path: string | null) => void;
+    // FileManager rename/delete sync, driven by App nonces.
+    renameRequest?: { from: string; to: string; nonce: number } | null;
+    deleteRequest?: { path: string; isDir: boolean; nonce: number } | null;
   } = $props();
 
   interface EditorTab {
@@ -72,6 +97,9 @@
     modTime: string;
     permissions: string;
     original: string;
+    // True for info tabs opened via the >10 MiB (HTTP 413) fallback, whose
+    // file may be text rather than binary.
+    oversized?: boolean;
     // Distinguishes overlapping loads of the same path (close + reopen
     // while a read is in flight): continuations only apply to their own load.
     loadId: number;
@@ -108,6 +136,148 @@
     return tab && tab.loadId === loadId ? tab : undefined;
   }
 
+  // Create (or replace) the Monaco model for an edit tab at `requested`.
+  // The change handler closes over the path the model was created for;
+  // rename-retargeting creates a fresh model so this stays correct.
+  function createTabModel(requested: string, content: string): monaco.editor.ITextModel {
+    const stale = models.get(requested);
+    if (stale) {
+      if (editor?.getModel() === stale) editor.setModel(null);
+      stale.dispose();
+      models.delete(requested);
+    }
+    const model = monaco.editor.createModel(
+      content,
+      languageForPath(requested),
+      monaco.Uri.parse(`inmemory://sandboxd/${encodeURIComponent(requested)}`),
+    );
+    models.set(requested, model);
+    model.onDidChangeContent(() => {
+      const t = findTab(requested);
+      if (t) t.dirty = model.getValue() !== t.original;
+    });
+    return model;
+  }
+
+  function disposeModelFor(p: string): void {
+    const model = models.get(p);
+    if (!model) return;
+    if (editor?.getModel() === model) editor.setModel(null);
+    model.dispose();
+    models.delete(p);
+  }
+
+  // Best-effort metadata enrichment from the parent directory listing:
+  // fills mod_time/permissions (and size when `includeSize`) from the
+  // entry matching the basename. Any failure is non-fatal — callers keep
+  // whatever metadata they already have.
+  async function enrichFromParentListing(
+    tab: EditorTab,
+    requested: string,
+    loadId: number,
+    includeSize: boolean,
+  ): Promise<void> {
+    try {
+      const listing = await listFiles(parentPath(requested));
+      if (!currentTab(requested, loadId)) return; // closed/retargeted meanwhile
+      const entry = listing.entries.find((e) => e.name === baseName(requested));
+      if (!entry) return;
+      if (includeSize) tab.size = entry.size;
+      tab.modTime = entry.mod_time;
+      tab.permissions = entry.permissions;
+    } catch {
+      // Non-fatal by design (preview/413 fallbacks must still render).
+    }
+  }
+
+  // Load (or reload, after a rename-retarget) one tab's content.
+  //
+  // Load-order plan (see initialLoadPlan in fileKind.ts):
+  //  1. Preview extensions (image/PDF/video incl. SVG): skip the capped
+  //     readFile (10 MiB server-side) entirely and download the raw bytes
+  //     straight to a typed-blob preview, so media over the cap previews
+  //     instead of erroring. NOTE: preview blobs are fully loaded into
+  //     memory (no streaming/range requests) — accepted v1 behaviour.
+  //  2. Everything else: readFile first → edit/info by the `binary` flag.
+  //  3. HTTP 413 from that read: open an info tab (no blob download) with
+  //     metadata from the parent listing.
+  async function loadTab(tab: EditorTab, requested: string): Promise<void> {
+    const loadId = nextLoadId++;
+    tab.loadId = loadId;
+    tab.status = 'loading';
+    tab.error = '';
+    tab.oversized = false;
+
+    if (initialLoadPlan(requested) === 'preview') {
+      tab.kind = classifyFile(requested, false);
+      // Enrichment runs alongside the download; it never overrides the
+      // blob-derived size.
+      const enrichment = enrichFromParentListing(tab, requested, loadId, false);
+      try {
+        const blob = await downloadFile(requested);
+        if (!currentTab(requested, loadId)) return; // closed meanwhile; drop blob
+        // The server always sends application/octet-stream; re-wrap the
+        // bytes with the extension's MIME type or browsers may download
+        // PDFs instead of rendering them (and may refuse SVGs).
+        const typed = new Blob([await blob.arrayBuffer()], { type: mimeForPath(requested) });
+        if (!currentTab(requested, loadId)) return; // tab closed meanwhile; drop blob
+        if (tab.previewUrl) {
+          URL.revokeObjectURL(tab.previewUrl);
+          tab.previewUrl = null;
+        }
+        tab.previewUrl = URL.createObjectURL(typed);
+        tab.size = blob.size;
+        tab.status = 'ready';
+        await enrichment;
+      } catch (err) {
+        await enrichment;
+        const current = currentTab(requested, loadId);
+        if (current) {
+          current.status = 'error';
+          current.error = err instanceof Error ? err.message : String(err);
+        }
+      }
+      return;
+    }
+
+    try {
+      const data = await readFile(requested);
+      const current = currentTab(requested, loadId);
+      if (!current) return; // closed (or reopened) while loading — stale load
+
+      tab.kind = classifyFile(requested, data.binary);
+      tab.size = data.size;
+      tab.modTime = data.mod_time;
+      tab.permissions = data.permissions;
+
+      if (tab.kind === 'edit') {
+        tab.original = data.content;
+        createTabModel(requested, data.content);
+        tab.status = 'ready';
+      } else {
+        // Info-only binary: metadata above is all we render — deliberately
+        // do NOT download the blob just to show this tab.
+        tab.status = 'ready';
+      }
+    } catch (err) {
+      const current = currentTab(requested, loadId);
+      if (!current) return;
+      if (err instanceof ApiError && initialLoadPlan(requested, err.status) === 'info-on-413') {
+        // >10 MiB non-preview file: info tab from the parent listing entry
+        // (path stays the requested one), never an error tab, no download.
+        tab.kind = 'info';
+        tab.oversized = true;
+        tab.error = '';
+        await enrichFromParentListing(tab, requested, loadId, true);
+        if (!currentTab(requested, loadId)) return;
+        tab.status = 'ready';
+      } else {
+        tab.status = 'error';
+        tab.error = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
   async function openTab(requested: string): Promise<void> {
     if (findTab(requested)) {
       // Already open: just activate it, preserving unsaved edits/model.
@@ -115,8 +285,7 @@
       return;
     }
 
-    const loadId = nextLoadId++;
-    tabs.push({
+    const tab: EditorTab = {
       path: requested,
       name: baseName(requested),
       kind: classifyFile(requested, false),
@@ -129,62 +298,149 @@
       modTime: '',
       permissions: '',
       original: '',
-      loadId,
-    });
+      loadId: 0, // assigned by loadTab before its first await
+    };
+    tabs.push(tab);
     activePath = requested;
-
-    try {
-      const data = await readFile(requested);
-      const tab = currentTab(requested, loadId);
-      if (!tab) return; // closed (or reopened) while loading — stale load
-
-      tab.kind = classifyFile(requested, data.binary);
-      tab.size = data.size;
-      tab.modTime = data.mod_time;
-      tab.permissions = data.permissions;
-
-      if (tab.kind.startsWith('preview-')) {
-        // Fetch the raw bytes (cookie-authed) for the blob preview. SVG is
-        // text on the wire but still goes through here so it renders as an
-        // image, per the classification order.
-        const blob = await downloadFile(requested);
-        const current = currentTab(requested, loadId);
-        if (!current) return; // tab closed meanwhile; drop the blob
-        current.previewUrl = URL.createObjectURL(blob);
-        current.status = 'ready';
-      } else if (tab.kind === 'edit') {
-        tab.original = data.content;
-        const model = monaco.editor.createModel(
-          data.content,
-          languageForPath(requested),
-          monaco.Uri.parse(`inmemory://sandboxd/${encodeURIComponent(requested)}`),
-        );
-        models.set(requested, model);
-        model.onDidChangeContent(() => {
-          const t = findTab(requested);
-          if (t) t.dirty = model.getValue() !== t.original;
-        });
-        tab.status = 'ready';
-      } else {
-        // Info-only binary: metadata above is all we render — deliberately
-        // do NOT download the blob just to show this tab.
-        tab.status = 'ready';
-      }
-    } catch (err) {
-      const tab = currentTab(requested, loadId);
-      if (tab) {
-        tab.status = 'error';
-        tab.error = err instanceof Error ? err.message : String(err);
-      }
-    }
+    await loadTab(tab, requested);
   }
 
-  // The `path` prop (set by App/FileManager clicks) opens-or-activates a tab.
+  // Open-request nonce from App: fires on every FileManager selection, so
+  // re-clicking a file whose tab was closed (or is backgrounded) reopens /
+  // reactivates it even when the path string is unchanged.
+  let handledOpenNonce = 0;
   $effect(() => {
+    const request = openRequest;
+    if (!request || request.nonce === handledOpenNonce) return;
+    handledOpenNonce = request.nonce;
+    untrack(() => {
+      void openTab(request.path);
+    });
+  });
+
+  // Legacy fallback for parents that only set `path` (no openRequest):
+  // the `path` prop opens-or-activates a tab. Disabled when the parent
+  // supplies `openRequest` (App does), because App mirrors the active tab
+  // back into `path` — re-opening from it would fight rename-retargeting.
+  $effect(() => {
+    if (openRequest !== undefined) return;
     const requested = path;
     if (!requested) return;
     untrack(() => {
       void openTab(requested);
+    });
+  });
+
+  // Keep App's FileManager highlight in sync with the active tab (tab
+  // switch/close/open). Closing the last tab reports null.
+  $effect(() => {
+    const current = activePath;
+    untrack(() => {
+      onActivePathChange?.(current);
+    });
+  });
+
+  // Remove a tab without the dirty-confirm (rename/delete sync paths,
+  // where the manager action was already confirmed by the user).
+  function removeTabSilently(tab: EditorTab): void {
+    disposeTab(tab);
+    const idx = tabs.findIndex((t) => t.path === tab.path);
+    if (idx >= 0) tabs.splice(idx, 1);
+  }
+
+  // Rename sync: retarget any open tab at/under `from` to the new path so
+  // no stale-path tab remains (saving later must not recreate the old
+  // path). Editable ready tabs keep their current content and
+  // dirty/original state under a fresh Monaco model — undo history is
+  // lost across the retarget (dispose + recreate), which is acceptable.
+  // All other tabs (preview/info/error/loading) simply retarget the path
+  // and refetch their preview/metadata via a fresh load.
+  async function handleRename(from: string, to: string): Promise<void> {
+    const matching = tabs.filter((t) => retargetPathOnRename(t.path, from, to) !== null);
+    const reloads: Array<{ tab: EditorTab; newPath: string }> = [];
+    for (const tab of matching) {
+      const newPath = retargetPathOnRename(tab.path, from, to);
+      if (!newPath) continue;
+      const oldPath = tab.path;
+      const wasActive = activePath === oldPath;
+      // A tab already sitting at the destination path is stale (the
+      // rename overwrote/moved onto it server-side): drop it silently so
+      // the retargeted tab is the only one at the new path.
+      const destination = tabs.find((t) => t.path === newPath && t.path !== oldPath);
+      if (destination) removeTabSilently(destination);
+
+      if (tab.kind === 'edit' && tab.status === 'ready') {
+        const oldModel = models.get(oldPath);
+        const value = oldModel ? oldModel.getValue() : tab.original;
+        const original = tab.original;
+        disposeModelFor(oldPath);
+        tab.path = newPath;
+        tab.name = baseName(newPath);
+        tab.loadId = nextLoadId++; // invalidate any stale load continuations
+        createTabModel(newPath, value);
+        tab.original = original;
+        tab.dirty = value !== original;
+        if (wasActive) activePath = newPath;
+      } else {
+        disposeModelFor(oldPath);
+        if (tab.previewUrl) {
+          URL.revokeObjectURL(tab.previewUrl);
+          tab.previewUrl = null;
+        }
+        tab.path = newPath;
+        tab.name = baseName(newPath);
+        tab.kind = classifyFile(newPath, false);
+        tab.dirty = false;
+        tab.original = '';
+        tab.oversized = false;
+        if (wasActive) activePath = newPath;
+        reloads.push({ tab, newPath });
+      }
+    }
+    await Promise.all(reloads.map(({ tab, newPath }) => loadTab(tab, newPath)));
+  }
+
+  let handledRenameNonce = 0;
+  $effect(() => {
+    const request = renameRequest;
+    if (!request || request.nonce === handledRenameNonce) return;
+    handledRenameNonce = request.nonce;
+    untrack(() => {
+      void handleRename(request.from, request.to);
+    });
+  });
+
+  // Delete sync: close any open tab for the deleted path (for a directory,
+  // everything under it) without an extra dirty-confirm — the delete
+  // itself was already confirmed in the file manager.
+  let handledDeleteNonce = 0;
+  $effect(() => {
+    const request = deleteRequest;
+    if (!request || request.nonce === handledDeleteNonce) return;
+    handledDeleteNonce = request.nonce;
+    untrack(() => {
+      const matching = tabs.filter(
+        (t) =>
+          t.path === request.path ||
+          (request.isDir && isPathUnderDir(t.path, request.path)),
+      );
+      if (matching.length === 0) return;
+      const matchingPaths = new Set(matching.map((t) => t.path));
+      const activeIdx = activePath ? tabs.findIndex((t) => t.path === activePath) : -1;
+      const activeRemoved = activePath !== null && matchingPaths.has(activePath);
+      // Fallback mirrors closeTab: right neighbour, else left, else none.
+      let fallback: string | null = activePath;
+      if (activeRemoved) {
+        const right = tabs.slice(activeIdx + 1).find((t) => !matchingPaths.has(t.path));
+        const left = tabs
+          .slice(0, activeIdx)
+          .reverse()
+          .find((t) => !matchingPaths.has(t.path));
+        fallback = (right ?? left)?.path ?? null;
+      }
+      tabs = tabs.filter((t) => !matchingPaths.has(t.path));
+      for (const tab of matching) disposeTab(tab);
+      if (activeRemoved) activePath = fallback;
     });
   });
 
@@ -434,7 +690,11 @@
         <div class="info pad">
           <h2>{activeTab.name}</h2>
           <p class="muted">
-            Binary file — no preview available. Use Download to save it.
+            {#if activeTab.oversized}
+              File is too large to open in the editor (over 10 MiB). Use Download to save it.
+            {:else}
+              Binary file — no preview available. Use Download to save it.
+            {/if}
           </p>
           <dl>
             <dt>Name</dt>
@@ -453,9 +713,15 @@
             <dd>{activeTab.permissions || '—'}</dd>
             <dt>Type</dt>
             <dd>
-              {extensionOf(activeTab.path)
-                ? `.${extensionOf(activeTab.path)} (binary)`
-                : 'binary (no extension)'}
+              {#if activeTab.oversized}
+                {extensionOf(activeTab.path)
+                  ? `.${extensionOf(activeTab.path)}`
+                  : '(no extension)'}
+              {:else}
+                {extensionOf(activeTab.path)
+                  ? `.${extensionOf(activeTab.path)} (binary)`
+                  : 'binary (no extension)'}
+              {/if}
             </dd>
           </dl>
         </div>

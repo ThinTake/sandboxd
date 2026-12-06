@@ -118,10 +118,37 @@
     record.reconnectDelay = Math.min(record.reconnectDelay * 2, 10_000);
     record.reconnectTimer = setTimeout(() => {
       record.reconnectTimer = null;
-      if (!record.destroyed && !record.exited) {
-        connect(id, record, true);
-      }
+      if (record.destroyed || record.exited) return;
+      void verifyThenReconnect(id, record);
     }, delay);
+  }
+
+  // Before reconnecting, verify the session still exists: a deleted or
+  // restarted session 404s the WS handshake forever, so if the terminal
+  // list loads and this id is absent, stop reconnecting and refresh the
+  // list (removing the pane drives its cleanup/disposal). If the list
+  // call itself fails (server briefly down/transient), fall through to
+  // the normal connect attempt — the existing backoff paces the next
+  // cycle, so this never busy-loops.
+  async function verifyThenReconnect(id: string, record: PaneRecord) {
+    try {
+      const list = await listTerminals();
+      if (record.destroyed || record.exited) return;
+      if (!list.some((t) => t.id === id)) {
+        try {
+          await refreshList();
+        } catch {
+          // Refresh raced a transient outage; retry the whole cycle later.
+          scheduleReconnect(id, record);
+        }
+        return;
+      }
+    } catch {
+      // Transient list failure: keep the existing backoff retry below.
+    }
+    if (!record.destroyed && !record.exited) {
+      connect(id, record, true);
+    }
   }
 
   function connect(id: string, record: PaneRecord, isReconnect: boolean) {
@@ -361,6 +388,10 @@
         }
         term.dispose();
         if (panes.get(id) === record) panes.delete(id);
+        // Session ids are never reused, so the cached attachment for a
+        // torn-down pane can be dropped without affecting still-live ids
+        // (their cached function identity is untouched by this delete).
+        attachmentCache.delete(id);
       };
     };
     attachmentCache.set(id, attachment);
@@ -408,12 +439,31 @@
     }
   }
 
+  // Set by Escape: the input's subsequent onblur must not submit the
+  // cancelled rename. Cleared when the next rename starts (and consumed
+  // by the blur-commit it suppresses).
+  let suppressRenameCommit = false;
+
   function startRename(info: TerminalInfo) {
+    suppressRenameCommit = false;
     editingId = info.id;
     editTitle = info.title;
   }
 
+  function cancelRename() {
+    suppressRenameCommit = true;
+    editingId = null;
+  }
+
   async function commitRename(id: string) {
+    if (suppressRenameCommit) {
+      suppressRenameCommit = false;
+      return;
+    }
+    // Blur after Enter (or after Escape) lands here with editingId already
+    // cleared by the first commit/cancel: idempotent no-op, no second API
+    // call.
+    if (editingId !== id) return;
     const title = editTitle.trim();
     editingId = null;
     if (!title) return;
@@ -431,6 +481,7 @@
     error = '';
     try {
       await deleteTerminal(info.id);
+      attachmentCache.delete(info.id);
       terminals = terminals.filter((t) => t.id !== info.id);
       if (activeId === info.id) {
         activeId = terminals[0]?.id ?? null;
@@ -466,7 +517,7 @@
             onclick={(e) => e.stopPropagation()}
             onkeydown={(e) => {
               if (e.key === 'Enter') void commitRename(info.id);
-              if (e.key === 'Escape') editingId = null;
+              if (e.key === 'Escape') cancelRename();
             }}
             onblur={() => void commitRename(info.id)}
           />

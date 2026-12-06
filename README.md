@@ -250,10 +250,16 @@ Open `http://127.0.0.1:8080/ui/` and log in with the API key.
 - **Editor (right-top):** Monaco editor with syntax highlighting and a dirty
   dot per tab, `Ctrl+S` (or the Save button) to save. Multiple files stay open
   as tabs — clicking a file adds a tab or reactivates the existing one with
-  its unsaved edits intact; `×` closes a tab (asking first when it has unsaved
-  changes). Images (including SVG), PDFs, and videos preview inline; other
-  binary files show an info panel (path, size, modified time, permissions,
-  type) without downloading the file — use Download to fetch it.
+  its unsaved edits intact (re-clicking a closed/backgrounded tab's file
+  reopens it, and the file-manager highlight follows tab switches/closes);
+  `×` closes a tab (asking first when it has unsaved changes). Renaming or
+  deleting an open file in the file manager retargets/closes its tab
+  accordingly. Images (including SVG), PDFs, and videos preview inline with
+  a correctly typed preview — including files over the 10 MiB inline cap,
+  as do other oversized files, which instead show an info panel (path,
+  size, modified time, permissions, type) rather than an error; other
+  binary files show the same info panel without downloading the file —
+  use Download to fetch it.
 - **Terminals (right-bottom, resizable):** real PTY bash sessions. `+` opens a
   tab (up to `max_terminal_tabs`), double-click renames, `×` kills and closes.
   Resizing the pane resizes the PTY. Tabs live on the server — switching tabs

@@ -4,8 +4,20 @@
   import FileEditor from './components/FileEditor.svelte';
   import TerminalTabs from './components/TerminalTabs.svelte';
   import { logout } from './lib/api';
+  import { isPathUnderDir, retargetPathOnRename } from './lib/fileKind';
 
   let selectedPath = $state<string | null>(null);
+  // Bumped on every FileManager selection (and terminal link click) so
+  // FileEditor reopens/reactivates the file even when selectedPath's
+  // string is unchanged (tab closed/backgrounded, same file re-clicked).
+  let openRequest = $state<{ path: string; nonce: number } | null>(null);
+  let openNonce = 0;
+  // FileManager rename/delete sync requests for FileEditor (retarget /
+  // close affected tabs), also nonce-driven.
+  let renameRequest = $state<{ from: string; to: string; nonce: number } | null>(null);
+  let renameNonce = 0;
+  let deleteRequest = $state<{ path: string; isDir: boolean; nonce: number } | null>(null);
+  let deleteNonce = 0;
   let terminalHeight = $state(320);
   let dragging = $state(false);
   // Reveal request from a terminal file-path click: the nonce makes
@@ -13,12 +25,43 @@
   let revealRequest = $state<{ path: string; line?: number; nonce: number } | null>(null);
   let revealNonce = 0;
 
+  function bumpOpenRequest(p: string) {
+    openNonce += 1;
+    openRequest = { path: p, nonce: openNonce };
+  }
+
   function onSelect(path: string | null) {
     selectedPath = path;
+    if (path) bumpOpenRequest(path);
+  }
+
+  // FileEditor reports its active tab (switch/close/open) so the
+  // FileManager highlight follows the editor; clearing when no tab remains.
+  function onActivePathChange(path: string | null) {
+    if (selectedPath !== path) selectedPath = path;
+  }
+
+  function onFileRenamed(from: string, to: string) {
+    renameNonce += 1;
+    renameRequest = { from, to, nonce: renameNonce };
+    if (selectedPath) {
+      const retargeted = retargetPathOnRename(selectedPath, from, to);
+      if (retargeted) selectedPath = retargeted;
+    }
+  }
+
+  function onFileDeleted(path: string, isDir: boolean) {
+    deleteNonce += 1;
+    deleteRequest = { path, isDir, nonce: deleteNonce };
+    if (selectedPath) {
+      const gone = selectedPath === path || (isDir && isPathUnderDir(selectedPath, path));
+      if (gone) selectedPath = null;
+    }
   }
 
   function onOpenFile(path: string, line?: number) {
     selectedPath = path;
+    bumpOpenRequest(path);
     revealNonce += 1;
     revealRequest = { path, line, nonce: revealNonce };
   }
@@ -60,11 +103,18 @@
     </header>
     <div class="main">
       <aside class="left">
-        <FileManager {selectedPath} {onSelect} />
+        <FileManager {selectedPath} {onSelect} {onFileRenamed} {onFileDeleted} />
       </aside>
       <section class="right">
         <div class="editor-pane">
-          <FileEditor path={selectedPath} {revealRequest} />
+          <FileEditor
+            path={selectedPath}
+            {openRequest}
+            {revealRequest}
+            {onActivePathChange}
+            {renameRequest}
+            {deleteRequest}
+          />
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->

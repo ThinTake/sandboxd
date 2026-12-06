@@ -6,9 +6,14 @@ import { describe, it } from 'node:test';
 import {
   baseName,
   classifyFile,
+  collectExpandedPaths,
   extensionOf,
   formatSize,
+  initialLoadPlan,
+  isPathUnderDir,
   languageForPath,
+  mimeForPath,
+  retargetPathOnRename,
 } from './fileKind.ts';
 
 describe('classifyFile', () => {
@@ -54,6 +59,112 @@ describe('classifyFile', () => {
     assert.equal(classifyFile('/workspace/notes.PY', false), 'edit');
     // A preview extension on a text-bearing file still previews (order rule 1).
     assert.equal(classifyFile('/workspace/vector.SVG', false), 'preview-image');
+  });
+});
+
+describe('mimeForPath', () => {
+  const cases: Array<[string, string]> = [
+    ['/w/doc.pdf', 'application/pdf'],
+    ['/w/icon.svg', 'image/svg+xml'],
+    ['/w/photo.png', 'image/png'],
+    ['/w/photo.jpg', 'image/jpeg'],
+    ['/w/photo.jpeg', 'image/jpeg'],
+    ['/w/anim.gif', 'image/gif'],
+    ['/w/pic.webp', 'image/webp'],
+    ['/w/pic.bmp', 'image/bmp'],
+    ['/w/pic.avif', 'image/avif'],
+    ['/w/clip.mp4', 'video/mp4'],
+    ['/w/clip.webm', 'video/webm'],
+    ['/w/clip.mov', 'video/quicktime'],
+    ['/w/clip.m4v', 'video/x-m4v'],
+    ['/w/clip.ogg', 'video/ogg'],
+    ['/w/notes.txt', 'application/octet-stream'],
+    ['/w/archive.zip', 'application/octet-stream'],
+    ['/w/noext', 'application/octet-stream'],
+    ['/w/.gitignore', 'application/octet-stream'],
+    ['/w/PHOTO.PNG', 'image/png'],
+    ['C:\\w\\doc.PDF', 'application/pdf'],
+  ];
+
+  for (const [path, expected] of cases) {
+    it(`${path} -> ${expected}`, () => {
+      assert.equal(mimeForPath(path), expected);
+    });
+  }
+});
+
+describe('initialLoadPlan', () => {
+  it('previews media by extension without reading first', () => {
+    assert.equal(initialLoadPlan('/w/doc.pdf'), 'preview');
+    assert.equal(initialLoadPlan('/w/icon.svg'), 'preview');
+    assert.equal(initialLoadPlan('/w/photo.png'), 'preview');
+    assert.equal(initialLoadPlan('/w/clip.mp4'), 'preview');
+  });
+
+  it('keeps preview precedence even after a 413 status', () => {
+    assert.equal(initialLoadPlan('/w/doc.pdf', 413), 'preview');
+  });
+
+  it('reads other files first, with info fallback on 413', () => {
+    assert.equal(initialLoadPlan('/w/big.txt'), 'read');
+    assert.equal(initialLoadPlan('/w/big.txt', 413), 'info-on-413');
+    assert.equal(initialLoadPlan('/w/big.txt', 500), 'read');
+    assert.equal(initialLoadPlan('/w/big.txt', null), 'read');
+  });
+
+  it('reads extension-less files (no preview extension to skip the read)', () => {
+    assert.equal(initialLoadPlan('/w/data'), 'read');
+    assert.equal(initialLoadPlan('/w/data', 413), 'info-on-413');
+  });
+});
+
+describe('path rename / containment helpers', () => {
+  it('retargets exact and nested paths on rename', () => {
+    assert.equal(retargetPathOnRename('/w/foo.txt', '/w/foo.txt', '/w/bar.txt'), '/w/bar.txt');
+    assert.equal(retargetPathOnRename('/w/dir/a.txt', '/w/dir', '/w/moved'), '/w/moved/a.txt');
+    assert.equal(
+      retargetPathOnRename('/w/dir/sub/a.txt', '/w/dir/', '/w/moved'),
+      '/w/moved/sub/a.txt',
+    );
+    assert.equal(
+      retargetPathOnRename('C:\\w\\dir\\a.txt', 'C:\\w\\dir', 'C:\\w\\moved'),
+      'C:\\w\\moved\\a.txt',
+    );
+  });
+
+  it('does not retarget siblings sharing a string prefix', () => {
+    assert.equal(retargetPathOnRename('/w/foobar.txt', '/w/foo', '/w/moved'), null);
+    assert.equal(retargetPathOnRename('/w/other.txt', '/w/dir', '/w/moved'), null);
+  });
+
+  it('checks directory containment strictly', () => {
+    assert.equal(isPathUnderDir('/w/dir/a.txt', '/w/dir'), true);
+    assert.equal(isPathUnderDir('/w/dir/sub/a.txt', '/w/dir/'), true);
+    assert.equal(isPathUnderDir('/w/dir', '/w/dir'), false);
+    assert.equal(isPathUnderDir('/w/foobar', '/w/foo'), false);
+  });
+});
+
+describe('collectExpandedPaths', () => {
+  it('collects expanded paths in preorder, parents before children', () => {
+    const tree = [
+      {
+        path: '/w/a',
+        expanded: true,
+        children: [
+          { path: '/w/a/b', expanded: true, children: [{ path: '/w/a/b/c', expanded: false }] },
+          { path: '/w/a/d', expanded: false },
+        ],
+      },
+      { path: '/w/e', expanded: false },
+      { path: '/w/f', expanded: true },
+    ];
+    assert.deepEqual(collectExpandedPaths(tree), ['/w/a', '/w/a/b', '/w/f']);
+  });
+
+  it('returns nothing for a collapsed or empty tree', () => {
+    assert.deepEqual(collectExpandedPaths([]), []);
+    assert.deepEqual(collectExpandedPaths([{ path: '/w/a', expanded: false }]), []);
   });
 });
 

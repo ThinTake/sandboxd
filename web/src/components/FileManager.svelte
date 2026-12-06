@@ -12,13 +12,21 @@
     writeFile,
     type FileEntry,
   } from '../lib/api';
+  import { collectExpandedPaths } from '../lib/fileKind';
 
   let {
     selectedPath = null,
     onSelect,
+    onFileRenamed = undefined,
+    onFileDeleted = undefined,
   }: {
     selectedPath?: string | null;
     onSelect: (path: string | null) => void;
+    // Editor-tab sync after a successful rename/delete (App forwards to
+    // FileEditor). Optional: without them, selection falls back to the
+    // old onSelect behaviour below.
+    onFileRenamed?: (from: string, to: string) => void;
+    onFileDeleted?: (path: string, isDir: boolean) => void;
   } = $props();
 
   interface Node extends FileEntry {
@@ -80,28 +88,31 @@
 
   async function refreshDir(dir: string) {
     if (dir === rootPath || dir === '.') {
-      const fresh = await loadDir('.');
-      // Preserve expansion state for directories that are still present
-      // and were expanded before the refresh.
-      const expandedBefore = new Map<string, boolean>();
-      const collect = (ns: Node[]) => {
-        for (const n of ns) {
-          if (n.expanded) expandedBefore.set(n.path, true);
-          collect(n.children);
-        }
-      };
-      collect(roots);
-      roots = fresh;
-      for (const path of expandedBefore.keys()) {
+      // Preserve expansion state (by path) for directories that are still
+      // present and were expanded before the refresh. Preorder, so each
+      // parent is re-expanded (and loaded) before its children are sought.
+      const expandedBefore = collectExpandedPaths(roots);
+      roots = await loadDir('.');
+      for (const path of expandedBefore) {
         const node = findNode(roots, path);
-        if (node) await expand(node);
+        if (node?.is_dir) await expand(node);
       }
       return;
     }
     const node = findNode(roots, dir);
     if (node) {
+      // Same preservation for the refreshed subtree, plus mark the
+      // refreshed directory expanded — otherwise creating an item in a
+      // collapsed current folder leaves it (and the folder's previously
+      // expanded subfolders) hidden after the refresh.
+      const expandedBefore = collectExpandedPaths(node.children);
       node.children = await loadDir(dir);
       node.loaded = true;
+      node.expanded = true;
+      for (const path of expandedBefore) {
+        const descendant = findNode(roots, path);
+        if (descendant?.is_dir) await expand(descendant);
+      }
     } else {
       await refreshDir(rootPath);
     }
@@ -203,7 +214,13 @@
     error = '';
     try {
       await renameFile(node.path, to);
-      if (selectedPath === node.path) onSelect(to);
+      // Let App/FileEditor retarget any open tab (incl. tabs under a
+      // renamed directory) instead of leaving a stale-path tab behind.
+      if (onFileRenamed) {
+        onFileRenamed(node.path, to);
+      } else if (selectedPath === node.path) {
+        onSelect(to);
+      }
       await refreshDir(parentPath(node.path));
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -220,7 +237,13 @@
     error = '';
     try {
       await deleteFile(node.path, node.is_dir);
-      if (!node.is_dir && selectedPath === node.path) onSelect(null);
+      // Let App/FileEditor close any open tab for this path (or, for a
+      // directory, under it) — the confirm above already covered it.
+      if (onFileDeleted) {
+        onFileDeleted(node.path, node.is_dir);
+      } else if (!node.is_dir && selectedPath === node.path) {
+        onSelect(null);
+      }
       await refreshDir(parentPath(node.path));
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);

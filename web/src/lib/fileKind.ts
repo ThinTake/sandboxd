@@ -89,6 +89,99 @@ const LANGUAGE_BY_EXTENSION: Record<string, string> = {
   sql: 'sql',
 };
 
+const MIME_BY_EXTENSION: Record<string, string> = {
+  pdf: 'application/pdf',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  m4v: 'video/x-m4v',
+  ogg: 'video/ogg',
+};
+
+/**
+ * MIME type for a preview path, by extension. The server's download
+ * endpoint always sends `application/octet-stream`, which makes browsers
+ * download PDFs instead of rendering them and may refuse SVGs — preview
+ * blobs are re-wrapped with this type in FileEditor.svelte. Unknown
+ * extensions fall back to `application/octet-stream`.
+ */
+export function mimeForPath(path: string): string {
+  return MIME_BY_EXTENSION[extensionOf(path)] ?? 'application/octet-stream';
+}
+
+export type InitialLoadPlan = 'preview' | 'read' | 'info-on-413';
+
+/**
+ * How FileEditor should initially load a path. Preview extensions
+ * (image/PDF/video, including SVG) go straight to the typed-blob preview
+ * download and never touch the capped `readFile` endpoint, so media
+ * larger than the 10 MiB inline cap still previews. Everything else is
+ * read first; if that read fails with HTTP 413 (file too large),
+ * `readStatus === 413` yields the info-tab fallback plan instead of an
+ * error tab.
+ */
+export function initialLoadPlan(path: string, readStatus?: number | null): InitialLoadPlan {
+  if (classifyFile(path, false).startsWith('preview-')) return 'preview';
+  if (readStatus === 413) return 'info-on-413';
+  return 'read';
+}
+
+/** Strip trailing path separators (keeping a lone root separator intact). */
+function stripTrailingSeparators(path: string): string {
+  if (path.length <= 1) return path;
+  return path.replace(/[\\/]+$/, '');
+}
+
+/** True when `path` lies strictly inside directory `dir`. */
+export function isPathUnderDir(path: string, dir: string): boolean {
+  const base = stripTrailingSeparators(dir);
+  return path.startsWith(`${base}/`) || path.startsWith(`${base}\\`);
+}
+
+/**
+ * The path `path` maps to after `from` is renamed to `to` (exact match or
+ * directory-prefix rename), or null when `path` is unaffected. A sibling
+ * sharing a string prefix (e.g. `/w/foobar` for `/w/foo`) does not match.
+ */
+export function retargetPathOnRename(path: string, from: string, to: string): string | null {
+  const base = stripTrailingSeparators(from);
+  if (path === base) return to;
+  if (isPathUnderDir(path, base)) return to + path.slice(base.length);
+  return null;
+}
+
+export interface ExpandableTreeNode {
+  path: string;
+  expanded?: boolean;
+  children?: readonly ExpandableTreeNode[];
+}
+
+/**
+ * Paths of every expanded node in a tree, in preorder (parents before
+ * children, so re-expanding in this order finds each node once its parent
+ * is loaded again). Used by FileManager to preserve expansion state by
+ * path across a directory reload.
+ */
+export function collectExpandedPaths(nodes: readonly ExpandableTreeNode[]): string[] {
+  const out: string[] = [];
+  const walk = (ns: readonly ExpandableTreeNode[]) => {
+    for (const n of ns) {
+      if (n.expanded) out.push(n.path);
+      if (n.children) walk(n.children);
+    }
+  };
+  walk(nodes);
+  return out;
+}
+
 /** Monaco language id for a path, falling back to plaintext. */
 export function languageForPath(path: string): string {
   const ext = extensionOf(path);
