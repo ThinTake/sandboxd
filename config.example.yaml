@@ -1,0 +1,25 @@
+server:
+  listen: ":8080"
+  workspace_dir: "/workspace"
+  log_dir: "/tmp/sandboxd-logs"
+
+auth:
+  mode: "bearer"                   # "bearer" | "none" (dev only)
+  api_keys: []                     # Also populated via SANDBOX_API_KEY (comma-separated)
+
+tools:
+  files:
+    enabled: true                  # SANDBOX_TOOLS_FILES_ENABLED
+    allow_external_paths: true     # Allow access outside workspace_dir (default true inside container)
+  shell:
+    enabled: true                  # SANDBOX_TOOLS_SHELL_ENABLED
+    shell_bin: "/bin/bash"
+    default_timeout_ms: 120000     # 2 minutes
+    max_output_bytes: 51200        # 50 KiB inline cap; full output saved to log_dir
+  code:
+    enabled: true                  # SANDBOX_TOOLS_CODE_ENABLED
+    default_timeout_ms: 60000
+    runtimes: ["python3", "node", "go", "rust", "bash"]
+  web_ui:
+    enabled: true                  # SANDBOX_TOOLS_WEB_UI_ENABLED
+    max_terminal_tabs: 10

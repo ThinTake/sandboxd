@@ -1,0 +1,357 @@
+package auth
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	testKeyAlpha = "alpha-secret-key"
+	testKeyBeta  = "beta-secret-key"
+)
+
+func newTestAuthenticator(t *testing.T, opts ...Option) *BearerAuthenticator {
+	t.Helper()
+	a, err := NewBearerAuthenticator([]string{testKeyAlpha, testKeyBeta}, opts...)
+	if err != nil {
+		t.Fatalf("NewBearerAuthenticator() error = %v", err)
+	}
+	return a
+}
+
+func TestNewBearerAuthenticatorRequiresKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		keys []string
+	}{
+		{name: "nil", keys: nil},
+		{name: "empty", keys: []string{}},
+		{name: "blank strings", keys: []string{"", "   "}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := NewBearerAuthenticator(tt.keys); err == nil {
+				t.Fatal("NewBearerAuthenticator() error = nil, want error")
+			}
+		})
+	}
+}
+
+func TestBearerAuthenticatorStoresOnlyHashedKeys(t *testing.T) {
+	a := newTestAuthenticator(t)
+
+	if len(a.keyHashes) != 2 {
+		t.Fatalf("keyHashes length = %d, want 2", len(a.keyHashes))
+	}
+	alphaHash := sha256.Sum256([]byte(testKeyAlpha))
+	betaHash := sha256.Sum256([]byte(testKeyBeta))
+	var found int
+	for _, hash := range a.keyHashes {
+		if hash == alphaHash || hash == betaHash {
+			found++
+		}
+	}
+	if found != 2 {
+		t.Errorf("keyHashes = %d known digests, want 2", found)
+	}
+	if dump := fmt.Sprintf("%+v", *a); strings.Contains(dump, testKeyAlpha) || strings.Contains(dump, testKeyBeta) {
+		t.Errorf("authenticator retains plaintext keys: %s", dump)
+	}
+}
+
+func TestBearerAuthenticatorConstantTimeKeyVerification(t *testing.T) {
+	a := newTestAuthenticator(t)
+
+	tests := []struct {
+		name  string
+		token string
+		want  bool
+	}{
+		{name: "exact match", token: testKeyAlpha, want: true},
+		{name: "second configured key", token: testKeyBeta, want: true},
+		{name: "same-length near miss", token: testKeyAlpha[:len(testKeyAlpha)-1] + "X", want: false},
+		{name: "prefix of valid key", token: testKeyAlpha[:len(testKeyAlpha)-1], want: false},
+		{name: "valid key with suffix", token: testKeyAlpha + "X", want: false},
+		{name: "uppercased key", token: strings.ToUpper(testKeyAlpha), want: false},
+		{name: "empty token", token: "", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := a.checkAPIKey(tt.token); got != tt.want {
+				t.Errorf("checkAPIKey(%q) = %v, want %v", tt.token, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBearerAuthenticatorAuthenticate(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	a := newTestAuthenticator(t, WithClock(func() time.Time { return now }))
+	session := a.issueSession(now)
+	tampered := "v2" + session[2:]
+	foreign, err := NewBearerAuthenticator([]string{"a-completely-different-key"}, WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignSession := foreign.issueSession(now)
+
+	tests := []struct {
+		name      string
+		authorize string
+		cookie    *http.Cookie
+		wantErr   bool
+	}{
+		{name: "no credentials", wantErr: true},
+		{name: "wrong scheme", authorize: "Basic " + testKeyAlpha, wantErr: true},
+		{name: "empty bearer", authorize: "Bearer ", wantErr: true},
+		{name: "wrong key", authorize: "Bearer not-a-key", wantErr: true},
+		{name: "scheme prefix only", authorize: "Bear " + testKeyAlpha, wantErr: true},
+		{name: "valid first key", authorize: "Bearer " + testKeyAlpha},
+		{name: "valid second key", authorize: "Bearer " + testKeyBeta},
+		{name: "case insensitive scheme", authorize: "bEaReR " + testKeyAlpha},
+		{name: "extra surrounding space", authorize: "Bearer   " + testKeyAlpha + "  "},
+		{name: "valid session cookie", cookie: &http.Cookie{Name: DefaultCookieName, Value: session}},
+		{name: "tampered session cookie", cookie: &http.Cookie{Name: DefaultCookieName, Value: tampered}, wantErr: true},
+		{name: "session signed by another instance", cookie: &http.Cookie{Name: DefaultCookieName, Value: foreignSession}, wantErr: true},
+		{name: "garbage session cookie", cookie: &http.Cookie{Name: DefaultCookieName, Value: "not-a-token"}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+			if tt.authorize != "" {
+				req.Header.Set("Authorization", tt.authorize)
+			}
+			if tt.cookie != nil {
+				req.AddCookie(tt.cookie)
+			}
+
+			err := a.Authenticate(req)
+			if tt.wantErr {
+				if !errors.Is(err, ErrUnauthorized) {
+					t.Fatalf("Authenticate() error = %v, want ErrUnauthorized", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Authenticate() error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func TestSessionCookieExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	expired := newTestAuthenticator(t,
+		WithClock(func() time.Time { return now }),
+		WithSessionTTL(-time.Minute),
+	)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: DefaultCookieName, Value: expired.issueSession(now)})
+	if err := expired.Authenticate(req); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expired session Authenticate() error = %v, want ErrUnauthorized", err)
+	}
+
+	clock := now
+	future := newTestAuthenticator(t, WithClock(func() time.Time { return clock }))
+	token := future.issueSession(now)
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: DefaultCookieName, Value: token})
+	if err := future.Authenticate(req); err != nil {
+		t.Fatalf("fresh session Authenticate() error = %v", err)
+	}
+	clock = now.Add(DefaultSessionTTL + time.Second)
+	if err := future.Authenticate(req); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("elapsed session Authenticate() error = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestLoginHandler(t *testing.T) {
+	a := newTestAuthenticator(t)
+
+	tests := []struct {
+		name       string
+		authorize  string
+		body       string
+		wantStatus int
+		wantCookie bool
+	}{
+		{name: "bearer header", authorize: "Bearer " + testKeyAlpha, wantStatus: http.StatusOK, wantCookie: true},
+		{name: "json api key", body: `{"api_key":"` + testKeyBeta + `"}`, wantStatus: http.StatusOK, wantCookie: true},
+		{name: "invalid bearer", authorize: "Bearer nope", wantStatus: http.StatusUnauthorized},
+		{name: "invalid json", body: `{"api_key":"nope"}`, wantStatus: http.StatusUnauthorized},
+		{name: "missing credentials", wantStatus: http.StatusUnauthorized},
+		{name: "malformed json", body: `{`, wantStatus: http.StatusUnauthorized},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(tt.body))
+			if tt.authorize != "" {
+				req.Header.Set("Authorization", tt.authorize)
+			}
+			rec := httptest.NewRecorder()
+			a.LoginHandler().ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			cookies := rec.Result().Cookies()
+			if !tt.wantCookie {
+				if len(cookies) != 0 {
+					t.Fatalf("unexpected cookies: %v", cookies)
+				}
+				return
+			}
+			if len(cookies) != 1 {
+				t.Fatalf("cookies = %v, want 1", cookies)
+			}
+			cookie := cookies[0]
+			if cookie.Name != DefaultCookieName {
+				t.Errorf("cookie name = %q, want %q", cookie.Name, DefaultCookieName)
+			}
+			if !cookie.HttpOnly {
+				t.Error("session cookie must be HttpOnly")
+			}
+			if cookie.SameSite != http.SameSiteStrictMode {
+				t.Errorf("SameSite = %v, want Strict", cookie.SameSite)
+			}
+			if cookie.Path != "/" {
+				t.Errorf("Path = %q, want /", cookie.Path)
+			}
+
+			authed := httptest.NewRequest(http.MethodGet, "/", nil)
+			authed.AddCookie(cookie)
+			if err := a.Authenticate(authed); err != nil {
+				t.Errorf("minted cookie rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestLogoutAndStatusHandlers(t *testing.T) {
+	a := newTestAuthenticator(t)
+
+	status := httptest.NewRecorder()
+	a.StatusHandler().ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil))
+	if status.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", status.Code)
+	}
+
+	login := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	req.Header.Set("Authorization", "Bearer "+testKeyAlpha)
+	a.LoginHandler().ServeHTTP(login, req)
+	cookies := login.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("login cookies = %v, want 1", cookies)
+	}
+
+	status = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil)
+	req.AddCookie(cookies[0])
+	a.StatusHandler().ServeHTTP(status, req)
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"method":"session"`) {
+		t.Errorf("session status = %d %s, want 200 session", status.Code, status.Body.String())
+	}
+
+	status = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil)
+	req.Header.Set("Authorization", "Bearer "+testKeyBeta)
+	a.StatusHandler().ServeHTTP(status, req)
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"method":"bearer"`) {
+		t.Errorf("bearer status = %d %s, want 200 bearer", status.Code, status.Body.String())
+	}
+
+	logout := httptest.NewRecorder()
+	a.LogoutHandler().ServeHTTP(logout, httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil))
+	if logout.Code != http.StatusOK {
+		t.Fatalf("logout status = %d, want 200", logout.Code)
+	}
+	cleared := logout.Result().Cookies()
+	if len(cleared) != 1 || cleared[0].Name != DefaultCookieName || cleared[0].MaxAge >= 0 {
+		t.Fatalf("logout cookies = %v, want expired %s", cleared, DefaultCookieName)
+	}
+}
+
+func TestRequireAuth(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	a := newTestAuthenticator(t, WithClock(func() time.Time { return now }))
+	session := a.issueSession(now)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("protected"))
+	})
+	handler := RequireAuth(a, next)
+
+	tests := []struct {
+		name       string
+		authorize  string
+		cookie     *http.Cookie
+		auth       Authenticator
+		wantStatus int
+	}{
+		{name: "no credentials", wantStatus: http.StatusUnauthorized},
+		{name: "invalid bearer", authorize: "Bearer wrong", wantStatus: http.StatusUnauthorized},
+		{name: "valid bearer", authorize: "Bearer " + testKeyAlpha, wantStatus: http.StatusOK},
+		{name: "valid cookie", cookie: &http.Cookie{Name: DefaultCookieName, Value: session}, wantStatus: http.StatusOK},
+		{name: "noop authenticator", auth: NoopAuthenticator{}, wantStatus: http.StatusOK},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := handler
+			if tt.auth != nil {
+				h = RequireAuth(tt.auth, next)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+			if tt.authorize != "" {
+				req.Header.Set("Authorization", tt.authorize)
+			}
+			if tt.cookie != nil {
+				req.AddCookie(tt.cookie)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if tt.wantStatus == http.StatusUnauthorized {
+				if got := rec.Header().Get("WWW-Authenticate"); got == "" {
+					t.Error("missing WWW-Authenticate header")
+				}
+			}
+		})
+	}
+}
+
+func TestRequireAuthNilAuthenticator(t *testing.T) {
+	rec := httptest.NewRecorder()
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	RequireAuth(nil, next).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+}
+
+func TestWithSecureCookies(t *testing.T) {
+	a := newTestAuthenticator(t, WithSecureCookies(true))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	req.Header.Set("Authorization", "Bearer "+testKeyAlpha)
+	a.LoginHandler().ServeHTTP(rec, req)
+
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure {
+		t.Fatalf("cookies = %v, want one Secure cookie", cookies)
+	}
+}

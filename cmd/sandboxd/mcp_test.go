@@ -1,0 +1,391 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/yourorg/sandboxd/internal/config"
+	"github.com/yourorg/sandboxd/internal/mcpserver"
+)
+
+// stubToolGroup stands in for a later-phase group (for example the code group)
+// so the production router, auth middleware, and MCP endpoint can be exercised
+// without shipping a dummy tool in the daemon.
+type stubToolGroup struct {
+	name          string
+	toolName      string
+	registerCalls int
+	shutdownCalls int
+}
+
+func (g *stubToolGroup) Name() string { return g.name }
+
+func (g *stubToolGroup) Register(s *mcp.Server) error {
+	g.registerCalls++
+	s.AddTool(&mcp.Tool{
+		Name:        g.toolName,
+		Description: "stub tool " + g.toolName,
+		InputSchema: json.RawMessage(`{"type":"object"}`),
+	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: g.toolName + " ok"}},
+		}, nil
+	})
+	return nil
+}
+
+func (g *stubToolGroup) Shutdown(context.Context) error {
+	g.shutdownCalls++
+	return nil
+}
+
+type bearerRoundTripper struct {
+	token string
+}
+
+func (t bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", "Bearer "+t.token)
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
+func connectMCPClient(t *testing.T, endpoint string) *mcp.ClientSession {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	t.Cleanup(cancel)
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "sandboxd-router-test", Version: "0"}, nil)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             endpoint,
+		HTTPClient:           &http.Client{Transport: bearerRoundTripper{token: testAPIKey}},
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		t.Fatalf("initialize over POST %s: %v", mcpserver.Endpoint, err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func listToolNames(t *testing.T, session *mcp.ClientSession) map[string]bool {
+	t.Helper()
+
+	result, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	names := make(map[string]bool, len(result.Tools))
+	for _, tool := range result.Tools {
+		names[tool.Name] = true
+	}
+	return names
+}
+
+func TestMCPRouteRequiresBearer(t *testing.T) {
+	handler, mcpServer, err := newRouterWithGroups(testConfig(), nil)
+	if err != nil {
+		t.Fatalf("newRouterWithGroups() error = %v", err)
+	}
+	t.Cleanup(func() { _ = mcpServer.Shutdown(context.Background()) })
+
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`
+	req, err := http.NewRequest(http.MethodPost, httpServer.URL+mcpserver.Endpoint, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", mcpserver.Endpoint, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST %s status = %d, want 401", mcpserver.Endpoint, resp.StatusCode)
+	}
+}
+
+func TestMCPConfigFlagControlsGroupRegistration(t *testing.T) {
+	tests := []struct {
+		name    string
+		enabled bool
+		want    bool
+	}{
+		{name: "code group disabled", enabled: false, want: false},
+		{name: "code group enabled", enabled: true, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.Tools.Code.Enabled = tt.enabled
+
+			group := &stubToolGroup{name: "code", toolName: "code_run"}
+			handler, mcpServer, err := newRouterWithGroups(cfg, []mcpserver.GroupSpec{{
+				Group:   group,
+				Enabled: cfg.Tools.Code.Enabled,
+			}})
+			if err != nil {
+				t.Fatalf("newRouterWithGroups() error = %v", err)
+			}
+			t.Cleanup(func() { _ = mcpServer.Shutdown(context.Background()) })
+
+			httpServer := httptest.NewServer(handler)
+			t.Cleanup(httpServer.Close)
+
+			session := connectMCPClient(t, httpServer.URL+mcpserver.Endpoint)
+			names := listToolNames(t, session)
+			if got := names["code_run"]; got != tt.want {
+				t.Fatalf("tools/list contains code_run = %v, want %v (tools: %v)", got, tt.want, names)
+			}
+
+			if tt.want {
+				result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "code_run"})
+				if err != nil {
+					t.Fatalf("tools/call code_run: %v", err)
+				}
+				if len(result.Content) != 1 {
+					t.Fatalf("tools/call code_run content = %v, want one item", result.Content)
+				}
+				text, ok := result.Content[0].(*mcp.TextContent)
+				if !ok || text.Text != "code_run ok" {
+					t.Errorf("tools/call code_run result = %#v, want text %q", result.Content[0], "code_run ok")
+				}
+			}
+
+			wantRegisterCalls := 0
+			if tt.want {
+				wantRegisterCalls = 1
+			}
+			if group.registerCalls != wantRegisterCalls {
+				t.Errorf("group Register calls = %d, want %d", group.registerCalls, wantRegisterCalls)
+			}
+		})
+	}
+}
+
+func TestMCPCodeEnvToggleRemovesCodeRun(t *testing.T) {
+	lookup := func(name string) (string, bool) {
+		switch name {
+		case config.EnvAPIKey:
+			return testAPIKey, true
+		case config.EnvToolsCodeEnabled:
+			return "false", true
+		default:
+			return "", false
+		}
+	}
+	cfg, err := config.LoadWithEnv("", lookup)
+	if err != nil {
+		t.Fatalf("LoadWithEnv() error = %v", err)
+	}
+	if cfg.Tools.Code.Enabled {
+		t.Fatal("cfg.Tools.Code.Enabled = true after SANDBOX_TOOLS_CODE_ENABLED=false")
+	}
+
+	group := &stubToolGroup{name: "code", toolName: "code_run"}
+	handler, mcpServer, err := newRouterWithGroups(cfg, []mcpserver.GroupSpec{{
+		Group:   group,
+		Enabled: cfg.Tools.Code.Enabled,
+	}})
+	if err != nil {
+		t.Fatalf("newRouterWithGroups() error = %v", err)
+	}
+	t.Cleanup(func() { _ = mcpServer.Shutdown(context.Background()) })
+
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+
+	session := connectMCPClient(t, httpServer.URL+mcpserver.Endpoint)
+	if names := listToolNames(t, session); names["code_run"] {
+		t.Fatalf("tools/list = %v, want code_run removed by SANDBOX_TOOLS_CODE_ENABLED=false", names)
+	}
+	if group.registerCalls != 0 {
+		t.Errorf("group Register calls = %d, want 0", group.registerCalls)
+	}
+}
+
+func TestConfiguredToolGroupsIncludesFilesWhenEnabled(t *testing.T) {
+	cfg := config.Default()
+	cfg.Server.WorkspaceDir = t.TempDir()
+	// Keep this test focused on the files group now that shell and code are
+	// also wired into configuredToolGroups.
+	cfg.Tools.Shell.Enabled = false
+	cfg.Tools.Code.Enabled = false
+
+	groups := configuredToolGroups(cfg)
+	if len(groups) != 1 {
+		t.Fatalf("configuredToolGroups() = %d groups, want 1 (files)", len(groups))
+	}
+	if got := groups[0].Group.Name(); got != "files" {
+		t.Fatalf("configuredToolGroups()[0].Name() = %q, want %q", got, "files")
+	}
+	if !groups[0].Enabled {
+		t.Fatal("configuredToolGroups()[0].Enabled = false, want true")
+	}
+
+	cfg.Tools.Files.Enabled = false
+	if groups := configuredToolGroups(cfg); len(groups) != 0 {
+		t.Fatalf("configuredToolGroups() = %d groups with files disabled, want 0", len(groups))
+	}
+}
+
+func TestMCPFilesEnvToggleRemovesFilesTools(t *testing.T) {
+	allFilesTools := []string{"read", "glob", "grep", "edit", "write", "patch", "delete"}
+
+	tests := []struct {
+		name    string
+		enabled bool
+		want    bool
+	}{
+		{name: "files group disabled", enabled: false, want: false},
+		{name: "files group enabled", enabled: true, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookup := func(name string) (string, bool) {
+				switch name {
+				case config.EnvAPIKey:
+					return testAPIKey, true
+				case config.EnvToolsFilesEnabled:
+					if tt.enabled {
+						return "true", true
+					}
+					return "false", true
+				default:
+					return "", false
+				}
+			}
+			cfg, err := config.LoadWithEnv("", lookup)
+			if err != nil {
+				t.Fatalf("LoadWithEnv() error = %v", err)
+			}
+			cfg.Server.WorkspaceDir = t.TempDir()
+
+			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg))
+			if err != nil {
+				t.Fatalf("newRouterWithGroups() error = %v", err)
+			}
+			t.Cleanup(func() { _ = mcpServer.Shutdown(context.Background()) })
+
+			httpServer := httptest.NewServer(handler)
+			t.Cleanup(httpServer.Close)
+
+			session := connectMCPClient(t, httpServer.URL+mcpserver.Endpoint)
+			names := listToolNames(t, session)
+			for _, tool := range allFilesTools {
+				if got := names[tool]; got != tt.want {
+					t.Errorf("tools/list contains %q = %v, want %v (tools: %v)", tool, got, tt.want, names)
+				}
+			}
+		})
+	}
+}
+
+func TestMCPEnvTogglesRemoveShellTools(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := "shell group disabled"
+		if enabled {
+			name = "shell group enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			lookup := func(key string) (string, bool) {
+				switch key {
+				case config.EnvAPIKey:
+					return testAPIKey, true
+				case config.EnvToolsShellEnabled:
+					if enabled {
+						return "true", true
+					}
+					return "false", true
+				default:
+					return "", false
+				}
+			}
+			cfg, err := config.LoadWithEnv("", lookup)
+			if err != nil {
+				t.Fatalf("LoadWithEnv() error = %v", err)
+			}
+			cfg.Server.WorkspaceDir = t.TempDir()
+			cfg.Server.LogDir = t.TempDir()
+			cfg.Tools.Code.Enabled = false
+
+			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg))
+			if err != nil {
+				t.Fatalf("newRouterWithGroups() error = %v", err)
+			}
+			t.Cleanup(func() { _ = mcpServer.Shutdown(context.Background()) })
+
+			httpServer := httptest.NewServer(handler)
+			t.Cleanup(httpServer.Close)
+
+			session := connectMCPClient(t, httpServer.URL+mcpserver.Endpoint)
+			names := listToolNames(t, session)
+			for _, tool := range []string{"shell", "shell_output", "shell_kill"} {
+				if got := names[tool]; got != enabled {
+					t.Errorf("tools/list contains %q = %v, want %v (tools: %v)", tool, got, enabled, names)
+				}
+			}
+		})
+	}
+}
+
+func TestMCPEnvTogglesRemoveCodeRunWithRealGroup(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := "code group disabled"
+		if enabled {
+			name = "code group enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			lookup := func(key string) (string, bool) {
+				switch key {
+				case config.EnvAPIKey:
+					return testAPIKey, true
+				case config.EnvToolsCodeEnabled:
+					if enabled {
+						return "true", true
+					}
+					return "false", true
+				default:
+					return "", false
+				}
+			}
+			cfg, err := config.LoadWithEnv("", lookup)
+			if err != nil {
+				t.Fatalf("LoadWithEnv() error = %v", err)
+			}
+			cfg.Server.WorkspaceDir = t.TempDir()
+			cfg.Server.LogDir = t.TempDir()
+			cfg.Tools.Shell.Enabled = false
+
+			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg))
+			if err != nil {
+				t.Fatalf("newRouterWithGroups() error = %v", err)
+			}
+			t.Cleanup(func() { _ = mcpServer.Shutdown(context.Background()) })
+
+			httpServer := httptest.NewServer(handler)
+			t.Cleanup(httpServer.Close)
+
+			session := connectMCPClient(t, httpServer.URL+mcpserver.Endpoint)
+			if got := listToolNames(t, session)["code_run"]; got != enabled {
+				t.Fatalf("tools/list contains code_run = %v, want %v", got, enabled)
+			}
+		})
+	}
+}

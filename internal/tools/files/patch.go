@@ -1,0 +1,393 @@
+package files
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type patchArgs struct {
+	PatchText string `json:"patchText"`
+}
+
+type patchKind int
+
+const (
+	patchAdd patchKind = iota
+	patchUpdate
+	patchDelete
+)
+
+type patchFileOp struct {
+	kind     patchKind
+	path     string
+	moveTo   string
+	addLines []string
+	hunks    []patchHunk
+}
+
+type patchHunk struct {
+	header string
+	lines  []patchHunkLine
+}
+
+type patchHunkLine struct {
+	op   byte // ' ', '-', or '+'
+	text string
+}
+
+type plannedPatchOp struct {
+	op     patchFileOp
+	path   string
+	moveTo string
+	data   []byte
+	perm   fs.FileMode
+}
+
+func (g *Group) patch(ctx context.Context, args patchArgs) *mcp.CallToolResult {
+	_ = ctx
+
+	ops, err := parsePatch(args.PatchText)
+	if err != nil {
+		return errorf("patch: %v", err)
+	}
+	if len(ops) == 0 {
+		return errorf("patch: no file operations found")
+	}
+
+	// Pre-flight: resolve every path and compute every resulting file in
+	// memory before touching the filesystem.
+	planned := make([]plannedPatchOp, 0, len(ops))
+	for i, op := range ops {
+		path, err := g.guard.Resolve(op.path)
+		if err != nil {
+			return errorf("patch: operation %d (%s): %v", i+1, op.path, err)
+		}
+		plan := plannedPatchOp{op: op, path: path, perm: 0o644}
+
+		switch op.kind {
+		case patchAdd:
+			if _, err := os.Stat(path); err == nil {
+				return errorf("patch: add %q: file already exists", op.path)
+			} else if !os.IsNotExist(err) {
+				return errorf("patch: add %q: %v", op.path, err)
+			}
+			plan.data = []byte(strings.Join(op.addLines, "\n"))
+			if len(op.addLines) > 0 {
+				plan.data = append(plan.data, '\n')
+			}
+		case patchUpdate:
+			info, err := os.Stat(path)
+			if err != nil {
+				if os.IsNotExist(err) {
+					return errorf("patch: update %q: file does not exist", op.path)
+				}
+				return errorf("patch: update %q: %v", op.path, err)
+			}
+			if info.IsDir() {
+				return errorf("patch: update %q: path is a directory", op.path)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return errorf("patch: update %q: %v", op.path, err)
+			}
+			lines, trailing := patchSplit(data)
+			updated, err := applyPatchHunks(lines, op.hunks)
+			if err != nil {
+				return errorf("patch: update %q: %v", op.path, err)
+			}
+			plan.data = patchJoin(updated, trailing)
+			plan.perm = info.Mode().Perm()
+
+			if op.moveTo != "" {
+				movePath, err := g.guard.Resolve(op.moveTo)
+				if err != nil {
+					return errorf("patch: move %q to %q: %v", op.path, op.moveTo, err)
+				}
+				if !sameFilePath(movePath, path) {
+					if _, err := os.Stat(movePath); err == nil {
+						return errorf("patch: move %q to %q: destination already exists", op.path, op.moveTo)
+					} else if !os.IsNotExist(err) {
+						return errorf("patch: move %q to %q: %v", op.path, op.moveTo, err)
+					}
+				}
+				plan.moveTo = movePath
+			}
+		case patchDelete:
+			info, err := os.Stat(path)
+			if err != nil {
+				if os.IsNotExist(err) {
+					return errorf("patch: delete %q: file does not exist", op.path)
+				}
+				return errorf("patch: delete %q: %v", op.path, err)
+			}
+			if info.IsDir() {
+				return errorf("patch: delete %q: path is a directory (use the delete tool)", op.path)
+			}
+		}
+		planned = append(planned, plan)
+	}
+
+	// Apply. Paths and contents are already validated, so failures here are
+	// genuine I/O errors.
+	var summary []string
+	for _, plan := range planned {
+		switch plan.op.kind {
+		case patchAdd:
+			if err := writeFileAtomic(plan.path, plan.data, 0o644); err != nil {
+				return errorf("patch: add %q: %v", plan.op.path, err)
+			}
+			summary = append(summary, fmt.Sprintf("added: %s", plan.op.path))
+		case patchUpdate:
+			target := plan.path
+			if plan.moveTo != "" {
+				target = plan.moveTo
+			}
+			if err := writeFileAtomic(target, plan.data, plan.perm); err != nil {
+				return errorf("patch: update %q: %v", plan.op.path, err)
+			}
+			if plan.moveTo != "" && !sameFilePath(plan.moveTo, plan.path) {
+				if err := os.Remove(plan.path); err != nil && !os.IsNotExist(err) {
+					return errorf("patch: move %q to %q: remove original: %v", plan.op.path, plan.op.moveTo, err)
+				}
+				summary = append(summary, fmt.Sprintf("moved: %s -> %s", plan.op.path, plan.op.moveTo))
+			} else {
+				summary = append(summary, fmt.Sprintf("updated: %s", plan.op.path))
+			}
+		case patchDelete:
+			if err := os.Remove(plan.path); err != nil && !os.IsNotExist(err) {
+				return errorf("patch: delete %q: %v", plan.op.path, err)
+			}
+			summary = append(summary, fmt.Sprintf("deleted: %s", plan.op.path))
+		}
+	}
+
+	return textResult("patch applied: %d operation(s)\n%s\n", len(planned), strings.Join(summary, "\n"))
+}
+
+func parsePatch(text string) ([]patchFileOp, error) {
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	i := 0
+	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
+		i++
+	}
+	if i >= len(lines) || !strings.HasPrefix(strings.TrimSpace(lines[i]), "*** Begin Patch") {
+		return nil, fmt.Errorf("patch must start with *** Begin Patch")
+	}
+	i++
+
+	var ops []patchFileOp
+	sawEnd := false
+	for i < len(lines) {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+
+		switch {
+		case strings.HasPrefix(line, "*** End Patch"):
+			sawEnd = true
+			i++
+			break
+
+		case strings.HasPrefix(line, "*** Add File:"):
+			op := patchFileOp{kind: patchAdd, path: strings.TrimSpace(strings.TrimPrefix(line, "*** Add File:"))}
+			if op.path == "" {
+				return nil, fmt.Errorf("line %d: add file path is empty", i+1)
+			}
+			i++
+			for i < len(lines) && !isPatchDirective(lines[i]) {
+				content := lines[i]
+				if content == "" {
+					op.addLines = append(op.addLines, "")
+					i++
+					continue
+				}
+				if content[0] != '+' {
+					return nil, fmt.Errorf("line %d: added file content must start with '+'", i+1)
+				}
+				op.addLines = append(op.addLines, content[1:])
+				i++
+			}
+			ops = append(ops, op)
+
+		case strings.HasPrefix(line, "*** Update File:"):
+			op := patchFileOp{kind: patchUpdate, path: strings.TrimSpace(strings.TrimPrefix(line, "*** Update File:"))}
+			if op.path == "" {
+				return nil, fmt.Errorf("line %d: update file path is empty", i+1)
+			}
+			i++
+			if i < len(lines) && strings.HasPrefix(lines[i], "*** Move to:") {
+				op.moveTo = strings.TrimSpace(strings.TrimPrefix(lines[i], "*** Move to:"))
+				if op.moveTo == "" {
+					return nil, fmt.Errorf("line %d: move destination is empty", i+1)
+				}
+				i++
+			}
+			for i < len(lines) && !isPatchDirective(lines[i]) {
+				if strings.TrimSpace(lines[i]) == "" {
+					i++
+					continue
+				}
+				if !strings.HasPrefix(lines[i], "@@") {
+					return nil, fmt.Errorf("line %d: expected @@ hunk or file directive, got %q", i+1, lines[i])
+				}
+				hunk := patchHunk{header: strings.TrimSpace(strings.TrimPrefix(lines[i], "@@"))}
+				i++
+				for i < len(lines) && !isPatchDirective(lines[i]) && !strings.HasPrefix(lines[i], "@@") {
+					raw := lines[i]
+					if raw == "" {
+						hunk.lines = append(hunk.lines, patchHunkLine{op: ' ', text: ""})
+						i++
+						continue
+					}
+					switch raw[0] {
+					case ' ', '-', '+':
+						hunk.lines = append(hunk.lines, patchHunkLine{op: raw[0], text: raw[1:]})
+					default:
+						return nil, fmt.Errorf("line %d: hunk lines must start with ' ', '-', or '+': %q", i+1, raw)
+					}
+					i++
+				}
+				op.hunks = append(op.hunks, hunk)
+			}
+			ops = append(ops, op)
+
+		case strings.HasPrefix(line, "*** Delete File:"):
+			op := patchFileOp{kind: patchDelete, path: strings.TrimSpace(strings.TrimPrefix(line, "*** Delete File:"))}
+			if op.path == "" {
+				return nil, fmt.Errorf("line %d: delete file path is empty", i+1)
+			}
+			ops = append(ops, op)
+			i++
+
+		case trimmed == "":
+			i++
+
+		default:
+			return nil, fmt.Errorf("line %d: unexpected patch line %q", i+1, line)
+		}
+		if sawEnd {
+			break
+		}
+	}
+
+	if !sawEnd {
+		return nil, fmt.Errorf("patch is missing *** End Patch")
+	}
+	return ops, nil
+}
+
+func isPatchDirective(line string) bool {
+	return strings.HasPrefix(line, "*** ")
+}
+
+func applyPatchHunks(original []string, hunks []patchHunk) ([]string, error) {
+	current := append([]string(nil), original...)
+	cursor := 0
+
+	for hi, hunk := range hunks {
+		var oldSeg, newSeg []string
+		for _, line := range hunk.lines {
+			switch line.op {
+			case ' ':
+				oldSeg = append(oldSeg, line.text)
+				newSeg = append(newSeg, line.text)
+			case '-':
+				oldSeg = append(oldSeg, line.text)
+			case '+':
+				newSeg = append(newSeg, line.text)
+			}
+		}
+
+		index := -1
+		if len(oldSeg) == 0 {
+			index = cursor
+		} else {
+			for j := cursor; j+len(oldSeg) <= len(current); j++ {
+				if slicesEqual(current[j:j+len(oldSeg)], oldSeg) {
+					index = j
+					break
+				}
+			}
+			if index < 0 {
+				for j := 0; j+len(oldSeg) <= len(current); j++ {
+					if slicesEqual(current[j:j+len(oldSeg)], oldSeg) {
+						return nil, fmt.Errorf("hunk %d matches an earlier location; hunks must be in file order", hi+1)
+					}
+				}
+				if hunk.header != "" {
+					return nil, fmt.Errorf("hunk %d (%s) does not match the file contents", hi+1, hunk.header)
+				}
+				return nil, fmt.Errorf("hunk %d does not match the file contents", hi+1)
+			}
+		}
+
+		if index > len(current) {
+			return nil, fmt.Errorf("hunk %d is beyond the end of the file", hi+1)
+		}
+		oldLen := len(oldSeg)
+		next := make([]string, 0, len(current)-oldLen+len(newSeg))
+		next = append(next, current[:index]...)
+		next = append(next, newSeg...)
+		next = append(next, current[index+oldLen:]...)
+		current = next
+		cursor = index + len(newSeg)
+	}
+	return current, nil
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func patchSplit(data []byte) ([]string, bool) {
+	text := string(data)
+	trailingNewline := strings.HasSuffix(text, "\n")
+	if trailingNewline {
+		text = strings.TrimSuffix(text, "\n")
+	}
+	if text == "" {
+		return nil, trailingNewline
+	}
+	lines := strings.Split(text, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	}
+	return lines, trailingNewline
+}
+
+func patchJoin(lines []string, trailingNewline bool) []byte {
+	if len(lines) == 0 {
+		if trailingNewline {
+			return []byte("\n")
+		}
+		return nil
+	}
+	text := strings.Join(lines, "\n")
+	if trailingNewline {
+		text += "\n"
+	}
+	return []byte(text)
+}
+
+func sameFilePath(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
