@@ -257,7 +257,11 @@ Open `http://127.0.0.1:8080/ui/` and log in with the API key.
 - **Terminals (right-bottom, resizable):** real PTY bash sessions. `+` opens a
   tab (up to `max_terminal_tabs`), double-click renames, `×` kills and closes.
   Resizing the pane resizes the PTY. Tabs live on the server — switching tabs
-  or **refreshing the page keeps your shells and scrollback alive**.
+  or **refreshing the page keeps your shells and scrollback alive**. URLs in
+  terminal output are clickable (open in a new browser tab), and file paths
+  are clickable too — clicking one opens it in the editor, and a `:line`
+  suffix (e.g. `src/main.go:42`) jumps to that line. A URL or path wrapped
+  across terminal lines may not be detected as a single link.
 
 ---
 

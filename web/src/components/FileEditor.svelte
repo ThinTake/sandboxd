@@ -48,7 +48,16 @@
     },
   };
 
-  let { path = null }: { path?: string | null } = $props();
+  let {
+    path = null,
+    revealRequest = null,
+  }: {
+    path?: string | null;
+    // Set by App when a terminal file-path link is clicked: open/reveal
+    // `path` (via the `path` prop) and jump to `line`. The nonce makes a
+    // repeat click on the same file/line re-trigger the jump.
+    revealRequest?: { path: string; line?: number; nonce: number } | null;
+  } = $props();
 
   interface EditorTab {
     path: string;
@@ -85,6 +94,9 @@
   // instances and only their dirty flag needs to be reactive.
   const models = new Map<string, monaco.editor.ITextModel>();
   let nextLoadId = 1;
+  // Nonce of the last terminal reveal request already acted on, so one
+  // request jumps exactly once while a fresh click (new nonce) re-jumps.
+  let handledRevealNonce = 0;
 
   function findTab(p: string): EditorTab | undefined {
     return tabs.find((t) => t.path === p);
@@ -204,6 +216,54 @@
     const ed = editor;
     // The host was display:none while another kind of tab was active.
     requestAnimationFrame(() => ed.layout());
+  });
+
+  // Terminal file-link reveal: jump to the requested line once the
+  // target is the active editable tab and its model is attached to the
+  // editor. Requests that are stale by the time they are considered —
+  // a different file is active, the tab is a preview/info tab, or the
+  // line is out of range — are ignored; everything else about the tab
+  // behaviour above is untouched. The jump is deferred to animation
+  // frames so the model-attach effect above can run first when a file
+  // was just opened (creating/swapping the editor model), with a few
+  // retries while that swap is still pending.
+  $effect(() => {
+    const request = revealRequest;
+    if (!request || request.nonce === handledRevealNonce) return;
+    const tab = activeTab;
+    if (!tab || tab.path !== request.path) return;
+    if (tab.kind !== 'edit' || tab.status !== 'ready') return;
+    if (request.line === undefined) {
+      handledRevealNonce = request.nonce;
+      return;
+    }
+    const model = models.get(tab.path);
+    if (!model) return;
+    if (request.line < 1 || request.line > model.getLineCount()) {
+      handledRevealNonce = request.nonce;
+      return;
+    }
+    handledRevealNonce = request.nonce;
+    const targetPath = tab.path;
+    const line = request.line;
+    const attemptJump = (remainingAttempts: number) => {
+      requestAnimationFrame(() => {
+        const currentTab = findTab(targetPath);
+        if (!currentTab || activePath !== targetPath) return;
+        if (currentTab.kind !== 'edit' || currentTab.status !== 'ready') return;
+        const currentModel = models.get(targetPath);
+        const ed = editor;
+        if (!ed || !currentModel || ed.getModel() !== currentModel) {
+          if (remainingAttempts > 0) attemptJump(remainingAttempts - 1);
+          return;
+        }
+        if (line < 1 || line > currentModel.getLineCount()) return;
+        ed.revealLineInCenter(line);
+        ed.setPosition({ lineNumber: line, column: 1 });
+        ed.focus();
+      });
+    };
+    attemptJump(10);
   });
 
   async function saveActive(): Promise<void> {

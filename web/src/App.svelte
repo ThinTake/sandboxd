@@ -8,9 +8,19 @@
   let selectedPath = $state<string | null>(null);
   let terminalHeight = $state(320);
   let dragging = $state(false);
+  // Reveal request from a terminal file-path click: the nonce makes
+  // re-clicking the same file re-trigger the line jump in FileEditor.
+  let revealRequest = $state<{ path: string; line?: number; nonce: number } | null>(null);
+  let revealNonce = 0;
 
   function onSelect(path: string | null) {
     selectedPath = path;
+  }
+
+  function onOpenFile(path: string, line?: number) {
+    selectedPath = path;
+    revealNonce += 1;
+    revealRequest = { path, line, nonce: revealNonce };
   }
 
   async function signOut() {
@@ -54,7 +64,7 @@
       </aside>
       <section class="right">
         <div class="editor-pane">
-          <FileEditor path={selectedPath} />
+          <FileEditor path={selectedPath} {revealRequest} />
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -72,7 +82,7 @@
           }}
         ></div>
         <div class="terminal-pane" style="height: {terminalHeight}px">
-          <TerminalTabs />
+          <TerminalTabs {onOpenFile} />
         </div>
       </section>
     </div>

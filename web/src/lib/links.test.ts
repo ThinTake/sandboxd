@@ -1,0 +1,248 @@
+// Unit tests for the pure helpers in ./links.ts.
+// Run with `npm test` (Node's built-in test runner, type stripping on).
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { findLinks, resolveFilePath } from './links.ts';
+
+describe('findLinks: URLs', () => {
+  it('detects a plain https URL and excludes a trailing period', () => {
+    const line = 'see https://example.com/path.';
+    const links = findLinks(line);
+    assert.equal(links.length, 1);
+    assert.equal(links[0].kind, 'url');
+    assert.equal(links[0].text, 'https://example.com/path');
+    assert.equal(line.slice(links[0].start, links[0].end), links[0].text);
+  });
+
+  it('strips other trailing sentence punctuation', () => {
+    for (const line of [
+      'go https://example.com/a, then rest',
+      'go https://example.com/a; then rest',
+      'go https://example.com/a: then rest',
+      'wow https://example.com/a!',
+      'really https://example.com/a?',
+    ]) {
+      const links = findLinks(line);
+      assert.equal(links.length, 1, line);
+      assert.equal(links[0].text, 'https://example.com/a', line);
+    }
+  });
+
+  it('strips an unmatched trailing closing bracket but keeps balanced parens', () => {
+    const wrapped = findLinks('(https://example.com/a)');
+    assert.equal(wrapped.length, 1);
+    assert.equal(wrapped[0].text, 'https://example.com/a');
+
+    const balanced = findLinks('https://en.wikipedia.org/wiki/Foo_(bar)');
+    assert.equal(balanced.length, 1);
+    assert.equal(balanced[0].text, 'https://en.wikipedia.org/wiki/Foo_(bar)');
+  });
+
+  it('does not also match a URL with path/query as a file', () => {
+    const links = findLinks('go https://example.com/a/b.txt?q=src/main.go:1 now');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].kind, 'url');
+    assert.equal(links[0].text, 'https://example.com/a/b.txt?q=src/main.go:1');
+  });
+
+  it('keeps a URL containing a .txt suffix a URL, never a file', () => {
+    const links = findLinks('open https://host/a/b.txt please');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].kind, 'url');
+    assert.equal(links[0].text, 'https://host/a/b.txt');
+  });
+
+  it('never produces non-http(s) schemes as URL links', () => {
+    assert.deepEqual(findLinks('file at ftp://example.com/a.txt here'), []);
+    assert.deepEqual(findLinks('file at javascript://alert(1) here'), []);
+  });
+
+  it('detects http (not only https) URLs', () => {
+    const links = findLinks('http://localhost:8080/ui/ is up');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].text, 'http://localhost:8080/ui/');
+  });
+});
+
+describe('findLinks: file paths', () => {
+  it('detects an absolute POSIX path with :line:col', () => {
+    const line = 'error at /workspace/src/main.go:42:7: boom';
+    const links = findLinks(line);
+    assert.equal(links.length, 1);
+    assert.equal(links[0].kind, 'file');
+    assert.equal(links[0].rawPath, '/workspace/src/main.go');
+    assert.equal(links[0].line, 42);
+    assert.equal(links[0].column, 7);
+    // The suffix is part of the matched text/range, not of rawPath.
+    assert.equal(links[0].text, '/workspace/src/main.go:42:7');
+    assert.equal(line.slice(links[0].start, links[0].end), links[0].text);
+  });
+
+  it('detects a relative path with :line', () => {
+    const links = findLinks('see src/main.go:12 for details');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].rawPath, 'src/main.go');
+    assert.equal(links[0].line, 12);
+    assert.equal(links[0].column, undefined);
+  });
+
+  it('detects a bare filename', () => {
+    const links = findLinks('open main.go please');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].kind, 'file');
+    assert.equal(links[0].rawPath, 'main.go');
+    assert.equal(links[0].line, undefined);
+  });
+
+  it('detects a bare filename with :line:col', () => {
+    const links = findLinks('main.go:27:3: something broke');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].rawPath, 'main.go');
+    assert.equal(links[0].line, 27);
+    assert.equal(links[0].column, 3);
+  });
+
+  it('detects ./ and ../ prefixed paths', () => {
+    const dot = findLinks('run ./x.py now');
+    assert.equal(dot.length, 1);
+    assert.equal(dot[0].rawPath, './x.py');
+
+    const dotdot = findLinks('run ../shared/y.go now');
+    assert.equal(dotdot.length, 1);
+    assert.equal(dotdot[0].rawPath, '../shared/y.go');
+  });
+
+  it('detects Windows drive paths with backslashes and :line', () => {
+    const links = findLinks('err C:\\proj\\main.go:3: bad');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].kind, 'file');
+    assert.equal(links[0].rawPath, 'C:\\proj\\main.go');
+    assert.equal(links[0].line, 3);
+  });
+
+  it('detects Windows drive paths with forward slashes', () => {
+    const links = findLinks('err C:/proj/main.go:3 bad');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].rawPath, 'C:/proj/main.go');
+    assert.equal(links[0].line, 3);
+  });
+
+  it('detects Windows-style relative paths with backslashes', () => {
+    const links = findLinks('err src\\main.go:9 bad');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].rawPath, 'src\\main.go');
+    assert.equal(links[0].line, 9);
+  });
+
+  it('excludes trailing sentence punctuation from a file path', () => {
+    const links = findLinks('open src/main.go.');
+    assert.equal(links.length, 1);
+    assert.equal(links[0].rawPath, 'src/main.go');
+    assert.equal(links[0].text, 'src/main.go');
+  });
+
+  it('detects paths wrapped in brackets or quotes without including them', () => {
+    for (const line of ['(src/main.go)', '"src/main.go"', "'src/main.go'"]) {
+      const links = findLinks(line);
+      assert.equal(links.length, 1, line);
+      assert.equal(links[0].rawPath, 'src/main.go', line);
+    }
+  });
+
+  it('finds no link in plain prose without a path or extension', () => {
+    assert.deepEqual(findLinks('hello world, this is fine today'), []);
+    assert.deepEqual(findLinks('yes and/or maybe later'), []);
+    assert.deepEqual(findLinks('run: go test ./... now'), []);
+    assert.deepEqual(findLinks(''), []);
+  });
+
+  it('does not link version numbers, IP addresses or times', () => {
+    assert.deepEqual(findLinks('version 1.2.3 at 192.168.0.1, time 12:30'), []);
+  });
+
+  it('requires an extension for unprefixed relative paths (no prose false positives)', () => {
+    // Documented heuristic: absolute and ./-prefixed paths are linked
+    // without an extension, unprefixed relative ones are not.
+    assert.deepEqual(findLinks('look in src/utils today'), []);
+    const abs = findLinks('look in /workspace/src today');
+    assert.equal(abs.length, 1);
+    assert.equal(abs[0].rawPath, '/workspace/src');
+    const prefixed = findLinks('look in ./src today');
+    assert.equal(prefixed.length, 1);
+    assert.equal(prefixed[0].rawPath, './src');
+  });
+});
+
+describe('findLinks: multiple links on one line', () => {
+  it('returns links in order, non-overlapping, with exact slices', () => {
+    const line = 'see src/main.go:12 and https://example.com/x.txt plus main.py';
+    const links = findLinks(line);
+    assert.equal(links.length, 3);
+    assert.deepEqual(
+      links.map((l) => l.kind),
+      ['file', 'url', 'file'],
+    );
+    assert.deepEqual(
+      links.map((l) => l.text),
+      ['src/main.go:12', 'https://example.com/x.txt', 'main.py'],
+    );
+    for (let i = 0; i < links.length; i++) {
+      assert.equal(line.slice(links[i].start, links[i].end), links[i].text);
+      if (i > 0) assert.ok(links[i].start >= links[i - 1].end);
+    }
+    assert.equal(links[0].rawPath, 'src/main.go');
+    assert.equal(links[0].line, 12);
+  });
+});
+
+describe('resolveFilePath', () => {
+  it('joins a relative path onto the cwd', () => {
+    assert.equal(resolveFilePath('/workspace', 'src/main.go'), '/workspace/src/main.go');
+    assert.equal(resolveFilePath('/workspace', 'main.go'), '/workspace/main.go');
+  });
+
+  it('resolves ./x.py against the cwd', () => {
+    assert.equal(resolveFilePath('/workspace/src', './x.py'), '/workspace/src/x.py');
+  });
+
+  it('resolves ../shared/y.go against the cwd', () => {
+    assert.equal(resolveFilePath('/workspace/src', '../shared/y.go'), '/workspace/shared/y.go');
+  });
+
+  it('normalizes .. segments lexically', () => {
+    assert.equal(resolveFilePath('/workspace/a/b', '../../c.go'), '/workspace/c.go');
+    assert.equal(resolveFilePath('/workspace', './a/./b/../c.py'), '/workspace/a/c.py');
+    // .. at the filesystem root is clamped, never escaping above `/`.
+    assert.equal(resolveFilePath('/workspace', '../../../etc/x.go'), '/etc/x.go');
+  });
+
+  it('passes absolute POSIX paths through (normalizing . and ..)', () => {
+    assert.equal(resolveFilePath('/workspace', '/etc/hosts'), '/etc/hosts');
+    assert.equal(resolveFilePath('/workspace', '/a/b/../c.go'), '/a/c.go');
+  });
+
+  it('preserves Windows drive paths and backslash style from a Windows cwd', () => {
+    assert.equal(resolveFilePath('C:\\proj', 'C:\\other\\main.go'), 'C:\\other\\main.go');
+    assert.equal(
+      resolveFilePath('C:\\proj\\src', '..\\shared\\y.go'),
+      'C:\\proj\\shared\\y.go',
+    );
+    assert.equal(resolveFilePath('C:\\proj', 'src\\main.go'), 'C:\\proj\\src\\main.go');
+  });
+
+  it('preserves forward-slash style for a forward-slash Windows cwd', () => {
+    assert.equal(resolveFilePath('C:/proj', 'src/main.go'), 'C:/proj/src/main.go');
+    assert.equal(resolveFilePath('C:/proj', 'C:/other/main.go'), 'C:/other/main.go');
+  });
+
+  it('keeps leading .. when there is no absolute cwd to resolve against', () => {
+    assert.equal(resolveFilePath('', '../x.go'), '../x.go');
+    assert.equal(resolveFilePath('', 'src/main.go'), 'src/main.go');
+  });
+
+  it('handles a root cwd without duplicating the separator', () => {
+    assert.equal(resolveFilePath('/', 'main.go'), '/main.go');
+    assert.equal(resolveFilePath('/workspace/', 'main.go'), '/workspace/main.go');
+  });
+});

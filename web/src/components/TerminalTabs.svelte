@@ -1,16 +1,22 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Terminal } from '@xterm/xterm';
+  import { Terminal, type ILink } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import '@xterm/xterm/css/xterm.css';
   import {
     createTerminal,
     deleteTerminal,
+    listFiles,
     listTerminals,
+    parentPath,
     renameTerminal,
     terminalWsUrl,
     type TerminalInfo,
   } from '../lib/api';
+  import { baseName } from '../lib/fileKind';
+  import { findLinks, resolveFilePath, type DetectedLink } from '../lib/links';
+
+  let { onOpenFile }: { onOpenFile?: (path: string, line?: number) => void } = $props();
 
   interface PaneRecord {
     term: Terminal;
@@ -33,6 +39,34 @@
   let editTitle = $state('');
 
   const panes = new Map<string, PaneRecord>();
+
+  /**
+   * Activate a detected terminal link. URLs (http/https only — the only
+   * schemes the detector produces) open in a new tab. File paths are
+   * resolved against this session's cwd and opened in the editor only
+   * when the existence check finds a matching non-directory entry;
+   * otherwise activation is a silent no-op.
+   */
+  async function activateLink(sessionId: string, link: DetectedLink) {
+    if (link.kind === 'url') {
+      if (!/^https?:\/\//i.test(link.text)) return;
+      window.open(link.text, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (!link.rawPath || !onOpenFile) return;
+    const cwd = terminals.find((t) => t.id === sessionId)?.cwd ?? '';
+    const resolved = resolveFilePath(cwd, link.rawPath);
+    const name = baseName(resolved);
+    if (!name) return;
+    try {
+      const listing = await listFiles(parentPath(resolved));
+      const exists = listing.entries.some((entry) => entry.name === name && !entry.is_dir);
+      if (!exists) return;
+    } catch {
+      return;
+    }
+    onOpenFile(resolved, link.line);
+  }
 
   function fitAndResize(record: PaneRecord) {
     if (record.destroyed) return;
@@ -164,6 +198,46 @@
         }
       });
 
+      // Clickable URLs and file paths via xterm's core link provider.
+      // Hover affordance is xterm's built-in one: the ILink decorations
+      // (pointer cursor + underline) checked here; @xterm/xterm v6's
+      // ILink has no tooltip field, so no custom hover handler is set.
+      // Known limitation: xterm link providers are per-buffer-line, so a
+      // URL/path wrapped across terminal lines may not be detected as
+      // one link.
+      const linkProviderDisposable = term.registerLinkProvider({
+        provideLinks(bufferLineNumber, callback) {
+          const bufferLine = term.buffer.active.getLine(bufferLineNumber - 1);
+          if (!bufferLine) {
+            callback(undefined);
+            return;
+          }
+          const detected = findLinks(bufferLine.translateToString(true));
+          if (detected.length === 0) {
+            callback(undefined);
+            return;
+          }
+          callback(
+            detected.map(
+              (link): ILink => ({
+                range: {
+                  // DetectedLink offsets are 0-based [start, end); xterm
+                  // start.x is 1-based and end.x is inclusive, i.e. the
+                  // 1-based position of the last character equals `end`.
+                  start: { x: link.start + 1, y: bufferLineNumber },
+                  end: { x: link.end, y: bufferLineNumber },
+                },
+                text: link.text,
+                decorations: { pointerCursor: true, underline: true },
+                activate: () => {
+                  void activateLink(id, link);
+                },
+              }),
+            ),
+          );
+        },
+      });
+
       record.observer = new ResizeObserver(() => fitAndResize(record));
       record.observer.observe(container);
 
@@ -175,6 +249,7 @@
         if (record.reconnectTimer) clearTimeout(record.reconnectTimer);
         record.observer.disconnect();
         dataDisposable.dispose();
+        linkProviderDisposable.dispose();
         try {
           record.ws?.close();
         } catch {
