@@ -343,6 +343,101 @@ func TestRequireAuthNilAuthenticator(t *testing.T) {
 	}
 }
 
+func TestRequireAuthWithQueryKey(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	a := newTestAuthenticator(t, WithClock(func() time.Time { return now }))
+	session := a.issueSession(now)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("protected"))
+	})
+	handler := RequireAuthWithQueryKey(a, next, "api_key")
+
+	tests := []struct {
+		name       string
+		authorize  string
+		query      string
+		cookie     *http.Cookie
+		auth       Authenticator
+		wantStatus int
+	}{
+		{name: "valid query, no header", query: "api_key=" + testKeyAlpha, wantStatus: http.StatusOK},
+		{name: "second valid query", query: "api_key=" + testKeyBeta, wantStatus: http.StatusOK},
+		{name: "invalid query", query: "api_key=wrong", wantStatus: http.StatusUnauthorized},
+		{name: "empty query", query: "api_key=", wantStatus: http.StatusUnauthorized},
+		{name: "whitespace query", query: "api_key=%20", wantStatus: http.StatusUnauthorized},
+		{name: "valid header, invalid query", authorize: "Bearer " + testKeyAlpha, query: "api_key=wrong", wantStatus: http.StatusOK},
+		{name: "valid header, empty query", authorize: "Bearer " + testKeyAlpha, query: "api_key=", wantStatus: http.StatusOK},
+		{name: "invalid header, valid query", authorize: "Bearer wrong", query: "api_key=" + testKeyAlpha, wantStatus: http.StatusUnauthorized},
+		{name: "empty bearer header, valid query", authorize: "Bearer ", query: "api_key=" + testKeyAlpha, wantStatus: http.StatusUnauthorized},
+		{name: "cookie only", cookie: &http.Cookie{Name: DefaultCookieName, Value: session}, wantStatus: http.StatusOK},
+		{name: "cookie plus invalid query", cookie: &http.Cookie{Name: DefaultCookieName, Value: session}, query: "api_key=wrong", wantStatus: http.StatusOK},
+		{name: "no credentials", wantStatus: http.StatusUnauthorized},
+		{name: "other query parameter ignored", query: "key=" + testKeyAlpha, wantStatus: http.StatusUnauthorized},
+		{name: "noop authenticator", auth: NoopAuthenticator{}, wantStatus: http.StatusOK},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := handler
+			if tt.auth != nil {
+				h = RequireAuthWithQueryKey(tt.auth, next, "api_key")
+			}
+			target := "/protected"
+			if tt.query != "" {
+				target += "?" + tt.query
+			}
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			if tt.authorize != "" {
+				req.Header.Set("Authorization", tt.authorize)
+			}
+			if tt.cookie != nil {
+				req.AddCookie(tt.cookie)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if tt.wantStatus == http.StatusUnauthorized {
+				if got := rec.Header().Get("WWW-Authenticate"); got == "" {
+					t.Error("missing WWW-Authenticate header")
+				}
+			}
+		})
+	}
+}
+
+func TestRequireAuthWithQueryKeyNilAuthenticator(t *testing.T) {
+	rec := httptest.NewRecorder()
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	RequireAuthWithQueryKey(nil, next, "api_key").ServeHTTP(
+		rec, httptest.NewRequest(http.MethodGet, "/?api_key="+testKeyAlpha, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+}
+
+func TestRequireAuthWithQueryKeyDoesNotMutateRequest(t *testing.T) {
+	a := newTestAuthenticator(t)
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	req := httptest.NewRequest(http.MethodGet, "/protected?api_key="+testKeyAlpha, nil)
+
+	rec := httptest.NewRecorder()
+	RequireAuthWithQueryKey(a, next, "api_key").ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := req.Header.Get("Authorization"); got != "" {
+		t.Errorf("original request Authorization = %q, want empty", got)
+	}
+	if got := req.URL.RawQuery; got != "api_key="+testKeyAlpha {
+		t.Errorf("original request query = %q, want unchanged", got)
+	}
+}
+
 func TestWithSecureCookies(t *testing.T) {
 	a := newTestAuthenticator(t, WithSecureCookies(true))
 	rec := httptest.NewRecorder()

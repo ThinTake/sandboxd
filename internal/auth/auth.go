@@ -281,6 +281,25 @@ func RequireAuth(auth Authenticator, next http.Handler) http.Handler {
 	})
 }
 
+// RequireAuthWithQueryKey wraps next like RequireAuth, but when the request has
+// no Authorization header it also accepts the API key from the URL query
+// parameter paramName (for clients that cannot set headers). The key is copied
+// onto a cloned request as "Authorization: Bearer <key>" so it goes through the
+// same authenticator path; the caller's request is never mutated. A non-empty
+// Authorization header always wins: an invalid header is never rescued by a
+// valid query key. Empty query values count as absent.
+func RequireAuthWithQueryKey(auth Authenticator, next http.Handler, paramName string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if paramName != "" && r.Header.Get("Authorization") == "" {
+			if key := r.URL.Query().Get(paramName); key != "" {
+				r = r.Clone(r.Context())
+				r.Header.Set("Authorization", "Bearer "+key)
+			}
+		}
+		RequireAuth(auth, next).ServeHTTP(w, r)
+	})
+}
+
 func bearerToken(header string) (string, bool) {
 	scheme, token, ok := strings.Cut(header, " ")
 	if !ok || !strings.EqualFold(strings.TrimSpace(scheme), "Bearer") {

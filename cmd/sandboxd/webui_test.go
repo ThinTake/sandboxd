@@ -69,6 +69,26 @@ func TestWebUIRoutesRequireAuthWhenEnabled(t *testing.T) {
 	}
 }
 
+// Query-string API keys are accepted only by /mcp; the REST routes must keep
+// ignoring them and require a header or session cookie.
+func TestWebUIRoutesIgnoreQueryAPIKey(t *testing.T) {
+	cfg := testConfig()
+	cfg.Tools.WebUI.Enabled = true
+	handler, err := newRouter(cfg)
+	if err != nil {
+		t.Fatalf("newRouter() error = %v", err)
+	}
+
+	for _, path := range []string{"/api/v1/terminals", "/api/v1/files"} {
+		req := httptest.NewRequest(http.MethodGet, path+"?api_key="+testAPIKey, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s?api_key=<valid> without header/cookie status = %d, want 401", path, rec.Code)
+		}
+	}
+}
+
 // Phase 5: with the web UI enabled the embedded bundle is served at /ui/
 // without authentication (the SPA shell holds no secrets), / redirects to
 // /ui/, and the API routes mounted alongside it still require auth.

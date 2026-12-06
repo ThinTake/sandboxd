@@ -55,7 +55,28 @@ func (t bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	return http.DefaultTransport.RoundTrip(clone)
 }
 
+// queryKeyRoundTripper appends the API key as ?api_key= and never sets an
+// Authorization header, emulating MCP clients that cannot send headers.
+type queryKeyRoundTripper struct {
+	key string
+}
+
+func (t queryKeyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	url := *clone.URL
+	query := url.Query()
+	query.Set("api_key", t.key)
+	url.RawQuery = query.Encode()
+	clone.URL = &url
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
 func connectMCPClient(t *testing.T, endpoint string) *mcp.ClientSession {
+	t.Helper()
+	return connectMCPClientWithHTTPClient(t, endpoint, &http.Client{Transport: bearerRoundTripper{token: testAPIKey}})
+}
+
+func connectMCPClientWithHTTPClient(t *testing.T, endpoint string, httpClient *http.Client) *mcp.ClientSession {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -64,7 +85,7 @@ func connectMCPClient(t *testing.T, endpoint string) *mcp.ClientSession {
 	client := mcp.NewClient(&mcp.Implementation{Name: "sandboxd-router-test", Version: "0"}, nil)
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:             endpoint,
-		HTTPClient:           &http.Client{Transport: bearerRoundTripper{token: testAPIKey}},
+		HTTPClient:           httpClient,
 		DisableStandaloneSSE: true,
 		MaxRetries:           -1,
 	}
@@ -74,6 +95,30 @@ func connectMCPClient(t *testing.T, endpoint string) *mcp.ClientSession {
 	}
 	t.Cleanup(func() { _ = session.Close() })
 	return session
+}
+
+// postMCPInitialize sends a raw MCP initialize request, optionally with an
+// Authorization header, and returns the HTTP status code.
+func postMCPInitialize(t *testing.T, url, authorize string) int {
+	t.Helper()
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if authorize != "" {
+		req.Header.Set("Authorization", authorize)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
 }
 
 func listToolNames(t *testing.T, session *mcp.ClientSession) map[string]bool {
@@ -116,6 +161,45 @@ func TestMCPRouteRequiresBearer(t *testing.T) {
 
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated POST %s status = %d, want 401", mcpserver.Endpoint, resp.StatusCode)
+	}
+}
+
+func TestMCPQueryKeyAuth(t *testing.T) {
+	handler, mcpServer, err := newRouterWithGroups(testConfig(), nil)
+	if err != nil {
+		t.Fatalf("newRouterWithGroups() error = %v", err)
+	}
+	t.Cleanup(func() { _ = mcpServer.Shutdown(context.Background()) })
+
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+
+	// Real MCP handshake over POST /mcp?api_key=<valid> with no Authorization
+	// header: initialize succeeds and tools/list works on the session.
+	client := &http.Client{Transport: queryKeyRoundTripper{key: testAPIKey}}
+	session := connectMCPClientWithHTTPClient(t, httpServer.URL+mcpserver.Endpoint, client)
+	_ = listToolNames(t, session)
+
+	tests := []struct {
+		name       string
+		query      string
+		authorize  string
+		wantStatus int
+	}{
+		{name: "wrong query key", query: "?api_key=wrong", wantStatus: http.StatusUnauthorized},
+		{name: "empty query key", query: "?api_key=", wantStatus: http.StatusUnauthorized},
+		{name: "no credentials", wantStatus: http.StatusUnauthorized},
+		{name: "invalid header beats valid query", query: "?api_key=" + testAPIKey, authorize: "Bearer wrong", wantStatus: http.StatusUnauthorized},
+		{name: "valid header beats invalid query", query: "?api_key=wrong", authorize: "Bearer " + testAPIKey, wantStatus: http.StatusOK},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := postMCPInitialize(t, httpServer.URL+mcpserver.Endpoint+tt.query, tt.authorize)
+			if got != tt.wantStatus {
+				t.Fatalf("POST %s status = %d, want %d", mcpserver.Endpoint+tt.query, got, tt.wantStatus)
+			}
+		})
 	}
 }
 

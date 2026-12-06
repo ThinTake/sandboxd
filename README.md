@@ -181,6 +181,13 @@ Bearer header. Most MCP clients accept a server entry like:
 }
 ```
 
+Clients that cannot set an `Authorization` header may pass the key as a query
+parameter instead: `POST http://127.0.0.1:8080/mcp?api_key=<your-api-key>`.
+Query-key auth applies to `/mcp` only — REST (`/api/v1/*`) and the web UI still
+require the Bearer header or session cookie. Query strings are often captured in
+server logs, proxy logs, and browser history, so prefer the header where
+possible and treat such URLs as secrets.
+
 ### Try it with curl
 
 ```bash

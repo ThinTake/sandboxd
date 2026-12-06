@@ -217,7 +217,9 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*rout
 	if err != nil {
 		return nil, err
 	}
-	mux.Handle(mcpserver.Endpoint, auth.RequireAuth(authenticator, mcpServer.Handler()))
+	// /mcp additionally accepts the API key as ?api_key= for MCP clients that
+	// cannot set an Authorization header; every other route keeps RequireAuth.
+	mux.Handle(mcpserver.Endpoint, auth.RequireAuthWithQueryKey(authenticator, mcpServer.Handler(), "api_key"))
 
 	state := &routerState{handler: mux, mcp: mcpServer}
 
