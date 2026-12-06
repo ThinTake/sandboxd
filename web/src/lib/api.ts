@@ -217,6 +217,11 @@ export async function uploadFiles(dir: string, files: File[]): Promise<unknown[]
   return results;
 }
 
+export function copyFile(from: string, to: string, overwrite = false): Promise<unknown> {
+  const q = overwrite ? '?overwrite=true' : '';
+  return request(`/api/v1/files/copy${q}`, jsonInit('POST', { from, to }));
+}
+
 export function renameFile(from: string, to: string): Promise<unknown> {
   return request('/api/v1/files/rename', jsonInit('POST', { from, to }));
 }

@@ -438,6 +438,187 @@ func (a *API) handleFileRename(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to})
 }
 
+// handleFileCopy copies a file or directory tree to a new destination.
+// Both paths pass through PathGuard. Without ?overwrite=true an existing
+// destination is a 409; with it the destination is removed first, then
+// copied. Missing destination parents are created. A top-level symlink
+// source is followed (its target content is copied); symlinks inside a
+// copied tree are recreated as symlinks and not descended into. On any
+// mid-copy error the partial destination is removed.
+func (a *API) handleFileCopy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.From) == "" || strings.TrimSpace(req.To) == "" {
+		writeError(w, http.StatusBadRequest, "from and to are required")
+		return
+	}
+
+	from, err := a.guard.Resolve(req.From)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	to, err := a.guard.Resolve(req.To)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if sameCopyPath(from, to) {
+		writeError(w, http.StatusBadRequest, "source and destination are the same path")
+		return
+	}
+
+	// os.Stat follows a top-level symlink, so a symlinked source copies
+	// its target's content as a regular file/directory.
+	srcInfo, err := os.Stat(from)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	if srcInfo.IsDir() {
+		if rel, relErr := filepath.Rel(from, to); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			writeError(w, http.StatusBadRequest, "cannot copy a directory into itself")
+			return
+		}
+	}
+
+	overwrite := truthy(r.URL.Query().Get("overwrite"))
+	if _, err := os.Lstat(to); err == nil {
+		if !overwrite {
+			writeError(w, http.StatusConflict, fmt.Sprintf("%q already exists", to))
+			return
+		}
+		// Never let overwrite remove the workspace/filesystem root itself.
+		if to == a.guard.Workspace() || filepath.Dir(to) == to {
+			writeError(w, http.StatusConflict, "refusing to overwrite the workspace or filesystem root")
+			return
+		}
+		if err := os.RemoveAll(to); err != nil {
+			writeFileError(w, err)
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		writeFileError(w, err)
+		return
+	}
+
+	if parent := filepath.Dir(to); parent != to {
+		notDir, err := mkdirAllDir(parent)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		if notDir {
+			writeError(w, http.StatusBadRequest, "destination parent is not a directory")
+			return
+		}
+	}
+
+	if err := copyPath(from, to, srcInfo); err != nil {
+		// No half-copied tree left behind: with overwrite=false the
+		// destination did not exist before this request, and with
+		// overwrite=true it was already removed above.
+		_ = os.RemoveAll(to)
+		writeFileError(w, err)
+		return
+	}
+	writeFileMetadata(w, http.StatusCreated, to)
+}
+
+// sameCopyPath compares cleaned absolute paths, honouring Windows case
+// folding (sameFilePath in internal/tools/files is package-private).
+func sameCopyPath(a, b string) bool {
+	a = filepath.Clean(a)
+	b = filepath.Clean(b)
+	if a == b {
+		return true
+	}
+	if filepath.Separator == '\\' {
+		return strings.EqualFold(a, b)
+	}
+	return false
+}
+
+// copyPath streams a single file or recursively copies a directory tree
+// from src (already stat'ed with os.Stat, so a top-level symlink source
+// has been followed) to dst, which must not exist. Modes are preserved
+// from the source (info.Mode().Perm()); a zero perm falls back to 0644
+// for files and 0755 for directories.
+func copyPath(src, dst string, srcInfo os.FileInfo) error {
+	if !srcInfo.IsDir() {
+		return copyFileContents(src, dst, srcInfo.Mode().Perm())
+	}
+	perm := srcInfo.Mode().Perm()
+	if perm == 0 {
+		perm = 0o755
+	}
+	if err := os.MkdirAll(dst, perm); err != nil {
+		return err
+	}
+	// os.ReadDir follows the (possibly symlinked) source directory, while
+	// the loop below handles each entry with Lstat semantics via
+	// DirEntry.Info, so nested symlinks are recreated, not descended.
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		srcChild := filepath.Join(src, entry.Name())
+		dstChild := filepath.Join(dst, entry.Name())
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.Type()&os.ModeSymlink != 0:
+			target, err := os.Readlink(srcChild)
+			if err != nil {
+				return err
+			}
+			if err := os.Symlink(target, dstChild); err != nil {
+				return err
+			}
+		case entry.IsDir():
+			if err := copyPath(srcChild, dstChild, info); err != nil {
+				return err
+			}
+		case entry.Type().IsRegular():
+			if err := copyFileContents(srcChild, dstChild, info.Mode().Perm()); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported file type %q", srcChild)
+		}
+	}
+	return nil
+}
+
+func copyFileContents(src, dst string, perm os.FileMode) error {
+	if perm == 0 {
+		perm = 0o644
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
 func (a *API) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	resolved, err := a.resolveQueryPath(r)
 	if err != nil {

@@ -1211,6 +1211,135 @@ func TestFileListSymlinkDirReportsIsDir(t *testing.T) {
 	}
 }
 
+func TestFileCopyEndpoint(t *testing.T) {
+	env := newTestEnv(t, 1, false)
+
+	type copyMeta struct {
+		Path        string    `json:"path"`
+		Size        int64     `json:"size"`
+		IsDir       bool      `json:"is_dir"`
+		ModTime     time.Time `json:"mod_time"`
+		Permissions string    `json:"permissions"`
+	}
+	copyTo := func(from, to, query string) *http.Response {
+		t.Helper()
+		return env.requestJSON(t, http.MethodPost, "/api/v1/files/copy"+query, map[string]string{"from": from, "to": to})
+	}
+
+	// File copy into not-yet-existing nested parents: 201 + metadata,
+	// content matches on disk and through the read API.
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "hello.txt"), "hello world\n")
+	resp := copyTo("hello.txt", "nested/deep/copy.txt", "")
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("copy file status = %d, want 201: %s", resp.StatusCode, body)
+	}
+	meta := decodeResponse[copyMeta](t, resp)
+	if meta.Size != int64(len("hello world\n")) || meta.IsDir || meta.Permissions == "" || meta.ModTime.IsZero() {
+		t.Fatalf("copy metadata = %+v, want file size/mode/mod_time set", meta)
+	}
+	if data, err := os.ReadFile(filepath.Join(env.workspace, "nested", "deep", "copy.txt")); err != nil || string(data) != "hello world\n" {
+		t.Fatalf("copied file = %q, %v", data, err)
+	}
+	get := env.request(t, http.MethodGet, "/api/v1/files/content?path=nested/deep/copy.txt", nil, "", true)
+	if get.StatusCode != http.StatusOK {
+		t.Fatalf("GET copied file status = %d, want 200", get.StatusCode)
+	}
+	if content := decodeResponse[fileContentResponse](t, get); content.Content != "hello world\n" {
+		t.Fatalf("round-tripped copied content = %q", content.Content)
+	}
+
+	// Destination exists without overwrite: 409, destination untouched.
+	if resp := copyTo("hello.txt", "nested/deep/copy.txt", ""); resp.StatusCode != http.StatusConflict {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("copy onto existing status = %d, want 409: %s", resp.StatusCode, body)
+	}
+	// With overwrite=true the destination is replaced by the source.
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "nested", "deep", "copy.txt"), "stale\n")
+	if resp := copyTo("hello.txt", "nested/deep/copy.txt", "?overwrite=true"); resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("overwrite copy status = %d, want 201: %s", resp.StatusCode, body)
+	}
+	if data, err := os.ReadFile(filepath.Join(env.workspace, "nested", "deep", "copy.txt")); err != nil || string(data) != "hello world\n" {
+		t.Fatalf("overwritten copy = %q, %v", data, err)
+	}
+
+	// Recursive directory copy preserves nested structure.
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "srcdir", "top.txt"), "top\n")
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "srcdir", "sub", "inner.txt"), "inner\n")
+	if resp := copyTo("srcdir", "dstdir", ""); resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("copy dir status = %d, want 201: %s", resp.StatusCode, body)
+	}
+	for rel, want := range map[string]string{"top.txt": "top\n", filepath.Join("sub", "inner.txt"): "inner\n"} {
+		if data, err := os.ReadFile(filepath.Join(env.workspace, "dstdir", rel)); err != nil || string(data) != want {
+			t.Fatalf("copied dir file %s = %q, %v", rel, data, err)
+		}
+	}
+
+	// Symlinks inside a copied tree are recreated as symlinks (skipped
+	// where this host cannot create symlinks at all).
+	linkTarget := filepath.Join(env.workspace, "srcdir", "top.txt")
+	if err := os.Symlink(linkTarget, filepath.Join(env.workspace, "srcdir", "link.txt")); err == nil {
+		if resp := copyTo("srcdir", "linkdst", ""); resp.StatusCode != http.StatusCreated {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("copy dir with symlink status = %d, want 201: %s", resp.StatusCode, body)
+		}
+		info, err := os.Lstat(filepath.Join(env.workspace, "linkdst", "link.txt"))
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("copied symlink info = %v, %v, want a symlink", info, err)
+		}
+		if target, err := os.Readlink(filepath.Join(env.workspace, "linkdst", "link.txt")); err != nil || target != linkTarget {
+			t.Fatalf("copied symlink target = %q, %v, want %q", target, err, linkTarget)
+		}
+	} else {
+		t.Logf("skipping symlink-in-tree assertions: %v", err)
+	}
+
+	// Copying a directory into itself/descendant: 400.
+	if resp := copyTo("srcdir", "srcdir/inner/copy", ""); resp.StatusCode != http.StatusBadRequest {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("copy dir into itself status = %d, want 400: %s", resp.StatusCode, body)
+	}
+
+	// Same source and destination: 400.
+	if resp := copyTo("hello.txt", "hello.txt", ""); resp.StatusCode != http.StatusBadRequest {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("copy onto itself status = %d, want 400: %s", resp.StatusCode, body)
+	}
+
+	// Missing source: 404, and no destination left behind.
+	if resp := copyTo("missing.txt", "should-not-exist.txt", ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("copy missing source status = %d, want 404", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(env.workspace, "should-not-exist.txt")); !os.IsNotExist(err) {
+		t.Fatalf("destination of failed copy exists: %v", err)
+	}
+
+	// Destination parent that is an existing file: 400, nothing created.
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "blocker"), "keep\n")
+	if resp := copyTo("hello.txt", "blocker/sub/copy.txt", ""); resp.StatusCode != http.StatusBadRequest {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("copy through file parent status = %d, want 400: %s", resp.StatusCode, body)
+	}
+	if data, err := os.ReadFile(filepath.Join(env.workspace, "blocker")); err != nil || string(data) != "keep\n" {
+		t.Fatalf("blocker changed: %q, %v", data, err)
+	}
+
+	// PathGuard: source and destination escapes are both rejected when
+	// external paths are disallowed.
+	outsideName := "outside-copy-" + filepath.Base(env.workspace) + ".txt"
+	outside := filepath.Join(filepath.Dir(env.workspace), outsideName)
+	writeWorkspaceFile(t, outside, "secret")
+	t.Cleanup(func() { _ = os.Remove(outside) })
+	if resp := copyTo("../"+outsideName, "stolen.txt", ""); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("copy source escape status = %d, want 400", resp.StatusCode)
+	}
+	if resp := copyTo("hello.txt", "../"+outsideName, ""); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("copy destination escape status = %d, want 400", resp.StatusCode)
+	}
+}
+
 func TestFilesNotFoundAndAuth(t *testing.T) {
 	env := newTestEnv(t, 1, false)
 
@@ -1234,6 +1363,7 @@ func TestFilesNotFoundAndAuth(t *testing.T) {
 		{http.MethodPost, "/api/v1/files/mkdir"},
 		{http.MethodPost, "/api/v1/files/upload"},
 		{http.MethodPost, "/api/v1/files/rename"},
+		{http.MethodPost, "/api/v1/files/copy"},
 		{http.MethodDelete, "/api/v1/files?path=x"},
 	}
 	for _, req := range unauthenticated {

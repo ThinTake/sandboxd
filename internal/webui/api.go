@@ -80,6 +80,7 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 	mount("POST /api/v1/files/mkdir", a.handleFileMkdir)
 	mount("POST /api/v1/files/upload", a.handleFileUpload)
 	mount("POST /api/v1/files/rename", a.handleFileRename)
+	mount("POST /api/v1/files/copy", a.handleFileCopy)
 	mount("DELETE /api/v1/files", a.handleFileDelete)
 }
 

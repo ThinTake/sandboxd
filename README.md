@@ -268,11 +268,19 @@ plus common CLI tools (`git`, `ripgrep`, `jq`, `vim`, `htop`, `sqlite3`, `tree`,
 Open `http://127.0.0.1:8080/ui/` and log in with the API key.
 
 - **File manager (left):** directory tree, refresh, new file/folder, upload,
-  rename, delete, download. Uploads go through a queue with per-file
+  rename, delete, download. Multi-select with plain click (opens/toggles as
+  before), Ctrl/Cmd+click to toggle, Shift+click for a visible-row range,
+  drag on empty tree space for a rubber-band selection, and Ctrl/Cmd+A for
+  select-all-visible; a selection bar plus keyboard shortcuts
+  (Ctrl/Cmd+C/X/V to copy/cut/paste, Delete/Backspace to delete) drive bulk
+  copy/cut/paste/move/delete with per-collision overwrite prompts.
+  Right-clicking a row (or empty space) opens a context menu with
+  Open/Download/Copy/Cut/Paste/Copy path/Rename/Delete/New file/New
+  folder/Select all. Uploads go through a queue with per-file
   progress, cancel and inline errors; drag files anywhere onto the file
   manager to upload them to the current folder, or drop them on a folder
   row to upload into that folder (dropped folders keep their relative
-  subdirectories).
+  subdirectories) — uploads and file drag-and-drop still work as before.
 - **Editor (right-top):** Monaco editor with syntax highlighting and a dirty
   dot per tab, `Ctrl+S` (or the Save button) to save. Multiple files stay open
   as tabs — clicking a file adds a tab or reactivates the existing one with
