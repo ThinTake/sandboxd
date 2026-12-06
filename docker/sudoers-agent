@@ -1,0 +1,1 @@
+agent ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/dpkg
