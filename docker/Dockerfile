@@ -107,6 +107,12 @@ ENV HOME=/home/agent \
     PATH=/home/agent/.npm-global/bin:/home/agent/go/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 USER agent
+# Remember HTTPS git credentials: the `store` helper saves them (0600) in
+# ~/.git-credentials after the first prompted pull/push, instead of asking
+# every time. Persist /home/agent (a volume under Compose) to keep them
+# across container recreation. The file is plaintext — prefer SSH keys or
+# scoped tokens, and delete the file to forget credentials.
+RUN git config --global credential.helper store
 WORKDIR /workspace
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/sandboxd"]

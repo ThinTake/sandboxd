@@ -362,6 +362,27 @@ go install <package>@latest
 
 `sudo` anything else deliberately fails (`sudo: a password is required`).
 
+### Git credentials
+
+The image preconfigures git's `store` credential helper
+(`git config --global credential.helper store`), so credentials are only
+prompted **once**: the first HTTPS pull/push asks for your username and
+password (for GitHub et al. use a personal access token as the password),
+then git saves them in `~/.git-credentials` (mode `0600`, plaintext — anyone
+with read access to that file has your credentials).
+
+Persistence depends on how you run the container:
+
+- **Docker Compose:** `/home/agent` is the `sandboxd-home` named volume, so
+  credentials (and SSH keys/caches) survive `docker compose down`/`up`
+  recreations. `docker compose down -v` deletes the volume and the credentials with it.
+- **Plain `docker run`:** add `-v sandboxd-home:/home/agent` for the same
+  persistence; without a volume, credentials last only until the container is removed.
+
+To forget saved credentials: `rm ~/.git-credentials`. SSH keys are the more
+secure alternative: generate a keypair in `~/.ssh`, add the public key to your
+git host, and use `git@github.com:owner/repo.git` remotes.
+
 ---
 
 ## Security notes

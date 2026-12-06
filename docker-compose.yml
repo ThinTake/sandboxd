@@ -26,6 +26,10 @@ services:
       - ./config.example.yaml:/etc/sandboxd/config.yaml:ro
       # Workspace persists across `docker compose down` (named volume).
       - sandboxd-workspace:/workspace
+      # Home persists too: git credentials (~/.git-credentials), SSH keys,
+      # npm/go/cargo installs and caches live here across recreations.
+      # Treat this volume like a secret; `docker compose down -v` deletes it.
+      - sandboxd-home:/home/agent
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz || exit 1"]
       interval: 10s
@@ -45,6 +49,7 @@ services:
 
 volumes:
   sandboxd-workspace:
+  sandboxd-home:
 
 networks:
   sandbox-network:
