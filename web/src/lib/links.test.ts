@@ -3,7 +3,16 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { findLinks, resolveFilePath } from './links.ts';
+import {
+  classifyLinkText,
+  findLinks,
+  hasRequiredModifier,
+  isMacPlatform,
+  linkRequiresModifier,
+  requiredModifierName,
+  resolveFilePath,
+  shouldActivateLink,
+} from './links.ts';
 
 describe('findLinks: URLs', () => {
   it('detects a plain https URL and excludes a trailing period', () => {
@@ -244,5 +253,136 @@ describe('resolveFilePath', () => {
   it('handles a root cwd without duplicating the separator', () => {
     assert.equal(resolveFilePath('/', 'main.go'), '/main.go');
     assert.equal(resolveFilePath('/workspace/', 'main.go'), '/workspace/main.go');
+  });
+});
+
+describe('link activation policy (modifier + allowlist)', () => {
+  it('detects macOS platforms and names the required modifier', () => {
+    assert.equal(isMacPlatform('MacIntel'), true);
+    assert.equal(isMacPlatform('MacARM64'), true);
+    assert.equal(isMacPlatform('Win32'), false);
+    assert.equal(isMacPlatform('Linux x86_64'), false);
+    assert.equal(requiredModifierName(true), 'Cmd');
+    assert.equal(requiredModifierName(false), 'Ctrl');
+    assert.equal(linkRequiresModifier(), true);
+  });
+
+  it('requires Cmd on macOS and Ctrl elsewhere', () => {
+    assert.equal(hasRequiredModifier({ metaKey: true }, true), true);
+    assert.equal(hasRequiredModifier({ ctrlKey: true }, true), false);
+    assert.equal(hasRequiredModifier({}, true), false);
+    assert.equal(hasRequiredModifier({ ctrlKey: true }, false), true);
+    assert.equal(hasRequiredModifier({ metaKey: true }, false), false);
+    assert.equal(hasRequiredModifier({}, false), false);
+  });
+
+  it('shouldActivateLink: modifier matrix for allowlisted targets', () => {
+    const cases: Array<[string, boolean, boolean, boolean]> = [
+      // [text, isMac, eventHasRequiredModifier, expected]
+      ['https://example.com/a', true, true, true],
+      ['https://example.com/a', false, true, true],
+      ['http://localhost:8080/ui/', false, true, true],
+      ['file:///workspace/src/main.go', false, true, true],
+      ['file:///workspace/src/main.go', true, true, true],
+      ['src/main.go', false, true, true],
+      ['src/main.go:12', false, true, true],
+      ['/workspace/src/main.go', true, true, true],
+    ];
+    for (const [text, isMac, withModifier, expected] of cases) {
+      const event = isMac ? { metaKey: withModifier } : { ctrlKey: withModifier };
+      assert.equal(shouldActivateLink(text, event, isMac), expected, text);
+    }
+    // No modifier (or the wrong modifier for the platform) never activates.
+    for (const text of ['https://example.com/a', 'file:///workspace/src/main.go', 'src/main.go']) {
+      assert.equal(shouldActivateLink(text, {}, false), false, text);
+      assert.equal(shouldActivateLink(text, {}, true), false, text);
+      assert.equal(shouldActivateLink(text, { metaKey: true }, false), false, text);
+      assert.equal(shouldActivateLink(text, { ctrlKey: true }, true), false, text);
+    }
+  });
+
+  it('shouldActivateLink: dangerous/unknown schemes never activate, even with the modifier', () => {
+    const ctrl = { ctrlKey: true };
+    for (const text of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ftp://example.com/a.txt',
+      'mailto:someone@example.com',
+      'vbscript:msgbox(1)',
+      'https:///no-host',
+      'file://server/share/main.go',
+      'hello world',
+      '',
+    ]) {
+      assert.equal(shouldActivateLink(text, ctrl, false), false, text);
+      assert.equal(classifyLinkText(text).kind, 'other', text);
+    }
+  });
+});
+
+describe('classifyLinkText', () => {
+  it('classifies http/https URLs', () => {
+    assert.deepEqual(classifyLinkText('https://example.com/a?b=1'), {
+      kind: 'url',
+      url: 'https://example.com/a?b=1',
+    });
+    assert.deepEqual(classifyLinkText('http://localhost:8080/ui/'), {
+      kind: 'url',
+      url: 'http://localhost:8080/ui/',
+    });
+  });
+
+  it('strips file:// scheme and empty/localhost authority, and URL-decodes', () => {
+    assert.deepEqual(classifyLinkText('file:///workspace/src/main.go'), {
+      kind: 'file',
+      rawPath: '/workspace/src/main.go',
+    });
+    assert.deepEqual(classifyLinkText('file://localhost/workspace/src/main.go'), {
+      kind: 'file',
+      rawPath: '/workspace/src/main.go',
+    });
+    assert.deepEqual(classifyLinkText('file:///workspace/my%20file.txt'), {
+      kind: 'file',
+      rawPath: '/workspace/my file.txt',
+    });
+    assert.deepEqual(classifyLinkText('file:///C:/proj/main.go'), {
+      kind: 'file',
+      rawPath: 'C:/proj/main.go',
+    });
+  });
+
+  it('classifies scheme-less file paths, keeping :line:col', () => {
+    assert.deepEqual(classifyLinkText('src/main.go:12:3'), {
+      kind: 'file',
+      rawPath: 'src/main.go',
+      line: 12,
+      column: 3,
+    });
+    assert.deepEqual(classifyLinkText('main.go:12'), {
+      kind: 'file',
+      rawPath: 'main.go',
+      line: 12,
+    });
+    assert.deepEqual(classifyLinkText('/workspace/src/main.go'), {
+      kind: 'file',
+      rawPath: '/workspace/src/main.go',
+    });
+    assert.deepEqual(classifyLinkText('C:\\proj\\main.go:3'), {
+      kind: 'file',
+      rawPath: 'C:\\proj\\main.go',
+      line: 3,
+    });
+    // Explicit OSC 8 relative path without an extension (separator-bearing).
+    assert.deepEqual(classifyLinkText('src/utils'), { kind: 'file', rawPath: 'src/utils' });
+    assert.deepEqual(classifyLinkText('../shared/y.go'), {
+      kind: 'file',
+      rawPath: '../shared/y.go',
+    });
+  });
+
+  it('rejects prose and bare extension-less names as other', () => {
+    assert.equal(classifyLinkText('Makefile').kind, 'other');
+    assert.equal(classifyLinkText('hello').kind, 'other');
+    assert.equal(classifyLinkText('../../').kind, 'other');
   });
 });

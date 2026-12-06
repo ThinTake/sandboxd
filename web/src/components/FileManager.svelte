@@ -151,7 +151,9 @@
   }
 
   async function newFile() {
-    const name = window.prompt('New file name:');
+    const name = window.prompt(
+      'New file name (subfolder paths like sub/dir/file.txt are created automatically):',
+    );
     if (!name?.trim()) return;
     error = '';
     try {

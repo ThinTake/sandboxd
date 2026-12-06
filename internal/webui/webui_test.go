@@ -654,6 +654,211 @@ func TestFilesListReadWrite(t *testing.T) {
 	}
 }
 
+func TestFileWriteCreatesMissingParents(t *testing.T) {
+	cases := []struct {
+		name       string
+		prepare    func(t *testing.T, workspace string)
+		path       string
+		body       string
+		wantStatus int
+		verify     func(t *testing.T, workspace string)
+	}{
+		{
+			name:       "deeply nonexistent parents are created",
+			path:       "a/b/c/file.txt",
+			body:       "deep content\n",
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, workspace string) {
+				t.Helper()
+				for _, dir := range []string{"a", "a/b", "a/b/c"} {
+					info, err := os.Stat(filepath.Join(workspace, filepath.FromSlash(dir)))
+					if err != nil || !info.IsDir() {
+						t.Fatalf("directory %s missing: info=%v err=%v", dir, info, err)
+					}
+				}
+				data, err := os.ReadFile(filepath.Join(workspace, "a", "b", "c", "file.txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "deep content\n" {
+					t.Fatalf("file content = %q", data)
+				}
+			},
+		},
+		{
+			name: "new file in an existing directory still works",
+			prepare: func(t *testing.T, workspace string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Join(workspace, "existing"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			path:       "existing/new.txt",
+			body:       "fresh\n",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "normal PUT overwriting an existing file still works",
+			prepare: func(t *testing.T, workspace string) {
+				t.Helper()
+				writeWorkspaceFile(t, filepath.Join(workspace, "hello.txt"), "old\n")
+			},
+			path:       "hello.txt",
+			body:       "new\n",
+			wantStatus: http.StatusOK,
+			verify: func(t *testing.T, workspace string) {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(workspace, "hello.txt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "new\n" {
+					t.Fatalf("overwritten content = %q", data)
+				}
+			},
+		},
+		{
+			name: "intermediate component is an existing file",
+			prepare: func(t *testing.T, workspace string) {
+				t.Helper()
+				writeWorkspaceFile(t, filepath.Join(workspace, "blocker"), "keep me\n")
+			},
+			path:       "blocker/sub/file.txt",
+			body:       "must not be written\n",
+			wantStatus: http.StatusBadRequest,
+			verify: func(t *testing.T, workspace string) {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(workspace, "blocker"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "keep me\n" {
+					t.Fatalf("blocker file changed: %q", data)
+				}
+				// Any stat error (ENOENT, or ENOTDIR through the file) means
+				// no partial directory was created; success would be a bug.
+				if _, err := os.Stat(filepath.Join(workspace, "blocker", "sub")); err == nil {
+					t.Fatal("partial write under blocker: blocker/sub was created")
+				}
+			},
+		},
+		{
+			name: "direct parent is an existing file",
+			prepare: func(t *testing.T, workspace string) {
+				t.Helper()
+				writeWorkspaceFile(t, filepath.Join(workspace, "afile"), "keep me too\n")
+			},
+			path:       "afile/file.txt",
+			body:       "must not be written\n",
+			wantStatus: http.StatusBadRequest,
+			verify: func(t *testing.T, workspace string) {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(workspace, "afile"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data) != "keep me too\n" {
+					t.Fatalf("afile changed: %q", data)
+				}
+			},
+		},
+		{
+			name: "deeper intermediate component is an existing file",
+			prepare: func(t *testing.T, workspace string) {
+				t.Helper()
+				writeWorkspaceFile(t, filepath.Join(workspace, "x"), "keep x\n")
+			},
+			path:       "x/y/z/file.txt",
+			body:       "must not be written\n",
+			wantStatus: http.StatusBadRequest,
+			verify: func(t *testing.T, workspace string) {
+				t.Helper()
+				if _, err := os.Stat(filepath.Join(workspace, "x", "y")); err == nil {
+					t.Fatal("partial directories created under x: x/y was created")
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, 1, false)
+			if tc.prepare != nil {
+				tc.prepare(t, env.workspace)
+			}
+			resp := env.request(t, http.MethodPut, "/api/v1/files/content?path="+tc.path,
+				strings.NewReader(tc.body), "text/plain", true)
+			if resp.StatusCode != tc.wantStatus {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("PUT %s status = %d, want %d: %s", tc.path, resp.StatusCode, tc.wantStatus, body)
+			}
+			if tc.wantStatus == http.StatusOK {
+				// Round-trip through the read API as well as the disk checks.
+				get := env.request(t, http.MethodGet, "/api/v1/files/content?path="+tc.path, nil, "", true)
+				if get.StatusCode != http.StatusOK {
+					body, _ := io.ReadAll(get.Body)
+					t.Fatalf("GET %s status = %d: %s", tc.path, get.StatusCode, body)
+				}
+				content := decodeResponse[fileContentResponse](t, get)
+				if content.Content != tc.body {
+					t.Fatalf("round-tripped content = %q, want %q", content.Content, tc.body)
+				}
+			} else {
+				_, _ = io.ReadAll(resp.Body)
+			}
+			if tc.verify != nil {
+				tc.verify(t, env.workspace)
+			}
+		})
+	}
+}
+
+func TestFilesMkdirAndUploadCreateMissingDirs(t *testing.T) {
+	env := newTestEnv(t, 1, false)
+
+	// Nested mkdir creates missing parents in one call.
+	resp := env.requestJSON(t, http.MethodPost, "/api/v1/files/mkdir", map[string]string{"path": "nested/deep/dir"})
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("nested mkdir status = %d, want 201: %s", resp.StatusCode, body)
+	}
+	if info, err := os.Stat(filepath.Join(env.workspace, "nested", "deep", "dir")); err != nil || !info.IsDir() {
+		t.Fatalf("nested directory missing: %v", err)
+	}
+
+	// Mkdir through an existing file is a 400 with nothing created.
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "afile"), "keep\n")
+	if resp := env.requestJSON(t, http.MethodPost, "/api/v1/files/mkdir", map[string]string{"path": "afile/sub"}); resp.StatusCode != http.StatusBadRequest {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("mkdir through file status = %d, want 400: %s", resp.StatusCode, body)
+	}
+	if data, err := os.ReadFile(filepath.Join(env.workspace, "afile")); err != nil || string(data) != "keep\n" {
+		t.Fatalf("afile changed: %q, %v", data, err)
+	}
+
+	// Upload into a not-yet-existing directory creates it.
+	body, contentType := multipartUpload(t, "up.txt", "uploaded into new dir")
+	resp = env.request(t, http.MethodPost, "/api/v1/files/upload?path=fresh/uploads", body, contentType, true)
+	if resp.StatusCode != http.StatusCreated {
+		respBody, _ := io.ReadAll(resp.Body)
+		t.Fatalf("upload to missing dir status = %d, want 201: %s", resp.StatusCode, respBody)
+	}
+	uploaded, err := os.ReadFile(filepath.Join(env.workspace, "fresh", "uploads", "up.txt"))
+	if err != nil {
+		t.Fatalf("uploaded file missing: %v", err)
+	}
+	if string(uploaded) != "uploaded into new dir" {
+		t.Fatalf("uploaded content = %q", uploaded)
+	}
+
+	// Upload where the destination path exists as a file is a 400.
+	body, contentType = multipartUpload(t, "up2.txt", "nope")
+	if resp := env.request(t, http.MethodPost, "/api/v1/files/upload?path=afile", body, contentType, true); resp.StatusCode != http.StatusBadRequest {
+		respBody, _ := io.ReadAll(resp.Body)
+		t.Fatalf("upload onto file status = %d, want 400: %s", resp.StatusCode, respBody)
+	}
+}
+
 func TestFilesMkdirUploadRenameDelete(t *testing.T) {
 	env := newTestEnv(t, 1, false)
 

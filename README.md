@@ -257,11 +257,14 @@ Open `http://127.0.0.1:8080/ui/` and log in with the API key.
 - **Terminals (right-bottom, resizable):** real PTY bash sessions. `+` opens a
   tab (up to `max_terminal_tabs`), double-click renames, `×` kills and closes.
   Resizing the pane resizes the PTY. Tabs live on the server — switching tabs
-  or **refreshing the page keeps your shells and scrollback alive**. URLs in
-  terminal output are clickable (open in a new browser tab), and file paths
-  are clickable too — clicking one opens it in the editor, and a `:line`
-  suffix (e.g. `src/main.go:42`) jumps to that line. A URL or path wrapped
-  across terminal lines may not be detected as a single link.
+  or **refreshing the page keeps your shells and scrollback alive**. Terminal
+  links follow the xterm.js link-handling guide: hovering a link shows its
+  target, and **Ctrl+Click** (Cmd+Click on macOS) opens it — URLs in a new
+  browser tab, file paths in the editor (a `:line` suffix such as
+  `src/main.go:42` jumps to that line). A plain click only selects text and
+  never navigates. Explicit OSC 8 hyperlinks emitted by programs are
+  supported the same way. A file path wrapped across terminal lines may not
+  be detected as a single link.
 
 ---
 
@@ -275,6 +278,12 @@ JSON request/response bodies throughout.
 | Auth | `POST /auth/login` (public), `GET /auth/status` (public), `POST /auth/logout` |
 | Files | `GET /files?path=` · `GET /files/content?path=(…&download=1)` · `PUT /files/content?path=` · `POST /files/mkdir` · `POST /files/upload?path=` (multipart) · `POST /files/rename` · `DELETE /files?path=&recursive=true` |
 | Terminals | `GET /terminals` · `POST /terminals` (`title`, `cwd`) · `PATCH /terminals/{id}` (rename) · `DELETE /terminals/{id}` · `GET /terminals/{id}/ws` |
+
+`PUT /files/content` creates any missing parent directories recursively
+(so `PUT /files/content?path=mdir/sub/file.txt` works in one call; if a
+parent component exists as a file it is rejected with 400 and nothing is
+written). `POST /files/mkdir` likewise creates nested directories, and
+`POST /files/upload` creates its destination directory if needed.
 
 Terminal WebSocket protocol: **binary frames** are raw terminal I/O in both
 directions; **text frames** are JSON control — client→server

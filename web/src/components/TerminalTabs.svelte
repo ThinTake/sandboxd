@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Terminal, type ILink } from '@xterm/xterm';
+  import { Terminal, type ILink, type ILinkHandler } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
+  import { WebLinksAddon } from '@xterm/addon-web-links';
   import '@xterm/xterm/css/xterm.css';
   import {
     createTerminal,
@@ -14,7 +15,15 @@
     type TerminalInfo,
   } from '../lib/api';
   import { baseName } from '../lib/fileKind';
-  import { findLinks, resolveFilePath, type DetectedLink } from '../lib/links';
+  import {
+    classifyLinkText,
+    findLinks,
+    isMacPlatform,
+    linkRequiresModifier,
+    requiredModifierName,
+    resolveFilePath,
+    shouldActivateLink,
+  } from '../lib/links';
 
   let { onOpenFile }: { onOpenFile?: (path: string, line?: number) => void } = $props();
 
@@ -41,21 +50,14 @@
   const panes = new Map<string, PaneRecord>();
 
   /**
-   * Activate a detected terminal link. URLs (http/https only — the only
-   * schemes the detector produces) open in a new tab. File paths are
-   * resolved against this session's cwd and opened in the editor only
-   * when the existence check finds a matching non-directory entry;
-   * otherwise activation is a silent no-op.
+   * Open a file path in the editor: resolve it against this session's
+   * cwd and open it only when the existence check finds a matching
+   * non-directory entry; otherwise activation is a silent no-op.
    */
-  async function activateLink(sessionId: string, link: DetectedLink) {
-    if (link.kind === 'url') {
-      if (!/^https?:\/\//i.test(link.text)) return;
-      window.open(link.text, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    if (!link.rawPath || !onOpenFile) return;
+  async function openFilePath(sessionId: string, rawPath: string, line?: number) {
+    if (!rawPath || !onOpenFile) return;
     const cwd = terminals.find((t) => t.id === sessionId)?.cwd ?? '';
-    const resolved = resolveFilePath(cwd, link.rawPath);
+    const resolved = resolveFilePath(cwd, rawPath);
     const name = baseName(resolved);
     if (!name) return;
     try {
@@ -65,7 +67,26 @@
     } catch {
       return;
     }
-    onOpenFile(resolved, link.line);
+    onOpenFile(resolved, line);
+  }
+
+  /**
+   * Shared link activation (the xterm link-handling guide's `activate`):
+   * requires Cmd on macOS / Ctrl elsewhere — `shouldActivateLink` also
+   * enforces the http/https/file allowlist, so plain clicks (text
+   * selection) and arbitrary schemes never navigate. http/https opens in
+   * a new tab; file paths (from `file://` URIs or scheme-less OSC 8
+   * text) go through the existence-checked editor open above.
+   */
+  function activateLinkText(sessionId: string, event: MouseEvent, text: string, isMac: boolean) {
+    if (!shouldActivateLink(text, event, isMac)) return;
+    const classified = classifyLinkText(text);
+    if (classified.kind === 'url') {
+      window.open(classified.url, '_blank', 'noopener,noreferrer');
+    } else if (classified.kind === 'file') {
+      void openFilePath(sessionId, classified.rawPath, classified.line);
+    }
+    // 'other' cannot reach here: shouldActivateLink already rejected it.
   }
 
   function fitAndResize(record: PaneRecord) {
@@ -198,13 +219,87 @@
         }
       });
 
-      // Clickable URLs and file paths via xterm's core link provider.
-      // Hover affordance is xterm's built-in one: the ILink decorations
-      // (pointer cursor + underline) checked here; @xterm/xterm v6's
-      // ILink has no tooltip field, so no custom hover handler is set.
-      // Known limitation: xterm link providers are per-buffer-line, so a
-      // URL/path wrapped across terminal lines may not be detected as
-      // one link.
+      // --- Link handling, following the xterm.js link-handling guide ----
+      // One shared handler per pane drives every mechanism below. Its
+      // activate enforces the guide's modifier requirement (Cmd on
+      // macOS, Ctrl elsewhere) plus an http/https/file allowlist, so a
+      // plain click/selection never navigates. Hover shows the guide's
+      // popup with the link text and the modifier hint.
+      const isMac = isMacPlatform();
+      let linkPopup: HTMLDivElement | null = null;
+      function removeLinkPopup() {
+        linkPopup?.remove();
+        linkPopup = null;
+      }
+      function showLinkPopup(event: MouseEvent, text: string) {
+        if (record.destroyed) return;
+        removeLinkPopup();
+        const popup = document.createElement('div');
+        popup.classList.add('xterm-link-popup', 'xterm-hover');
+        // textContent, never innerHTML: the text comes from terminal output.
+        popup.textContent = text;
+        if (linkRequiresModifier()) {
+          popup.appendChild(document.createElement('br'));
+          const hint = document.createElement('i');
+          hint.textContent = `(${requiredModifierName(isMac)}+Click to open link)`;
+          popup.appendChild(hint);
+        }
+        container.appendChild(popup);
+        // Position near the mouse, clamped/flipped inside the pane.
+        const rect = container.getBoundingClientRect();
+        const mouseX = event.clientX - rect.left;
+        const mouseY = event.clientY - rect.top;
+        const popupWidth = popup.offsetWidth;
+        const popupHeight = popup.offsetHeight;
+        let top = mouseY + 25;
+        if (top + popupHeight > container.clientHeight - 4) top = mouseY - popupHeight - 12;
+        const left = Math.max(
+          4,
+          Math.min(mouseX, Math.max(4, container.clientWidth - popupWidth - 4)),
+        );
+        top = Math.max(4, Math.min(top, Math.max(4, container.clientHeight - popupHeight - 4)));
+        popup.style.left = `${left}px`;
+        popup.style.top = `${top}px`;
+        linkPopup = popup;
+      }
+
+      const linkHandler: ILinkHandler = {
+        activate: (event, text) => activateLinkText(id, event, text, isMac),
+        hover: (event, text) => showLinkPopup(event, text),
+        leave: () => removeLinkPopup(),
+        // Only so `file://` OSC 8 hyperlinks reach `activate` at all; the
+        // allowlist inside `shouldActivateLink` (http/https/file, plus
+        // scheme-less file paths) is the actual gate — arbitrary schemes
+        // such as javascript:/data: are never opened.
+        allowNonHttpProtocols: true,
+      };
+
+      // Implicit URL-pattern links. The installed v0.12 API differs from
+      // the website snippet: `new WebLinksAddon(handler, options)` where
+      // options is `{ hover, leave, urlRegex? }` — there are no
+      // `activate`/`allowNonHttpProtocols` fields on the addon options
+      // (those live on the core ILinkHandler below). The addon's default
+      // regex only matches http/https URLs.
+      term.loadAddon(
+        new WebLinksAddon((event, uri) => activateLinkText(id, event, uri, isMac), {
+          hover: (event, text) => showLinkPopup(event, text),
+          leave: () => removeLinkPopup(),
+        }),
+      );
+      // Explicit OSC 8 hyperlinks route through the same shared handler.
+      term.options.linkHandler = linkHandler;
+
+      // Custom provider, now restricted to file links (`kind === 'file'`)
+      // so implicit URLs are owned solely by WebLinksAddon. Double
+      // activation cannot happen: the addon's regex matches only
+      // http(s):// URLs while `findLinks` masks URL ranges out of file
+      // scanning, so the two providers' link sets are disjoint by
+      // construction; and this provider is registered after the addon,
+      // so xterm's linkifier keeps a single current link (the earlier
+      // provider's) when ranges would intersect. Known limitation:
+      // link providers are per-buffer-line, so a URL/path wrapped across
+      // terminal lines may not be detected as one link (the addon's
+      // provider handles wrapped URLs itself).
       const linkProviderDisposable = term.registerLinkProvider({
         provideLinks(bufferLineNumber, callback) {
           const bufferLine = term.buffer.active.getLine(bufferLineNumber - 1);
@@ -212,7 +307,9 @@
             callback(undefined);
             return;
           }
-          const detected = findLinks(bufferLine.translateToString(true));
+          const detected = findLinks(bufferLine.translateToString(true)).filter(
+            (link) => link.kind === 'file',
+          );
           if (detected.length === 0) {
             callback(undefined);
             return;
@@ -229,9 +326,12 @@
                 },
                 text: link.text,
                 decorations: { pointerCursor: true, underline: true },
-                activate: () => {
-                  void activateLink(id, link);
+                activate: (event) => {
+                  if (!shouldActivateLink(link.text, event, isMac)) return;
+                  void openFilePath(id, link.rawPath ?? link.text, link.line);
                 },
+                hover: (event) => showLinkPopup(event, link.text),
+                leave: () => removeLinkPopup(),
               }),
             ),
           );
@@ -250,6 +350,10 @@
         record.observer.disconnect();
         dataDisposable.dispose();
         linkProviderDisposable.dispose();
+        removeLinkPopup();
+        term.options.linkHandler = null;
+        // term.dispose() below also disposes the WebLinksAddon (registered
+        // via loadAddon), which disposes its link provider.
         try {
           record.ws?.close();
         } catch {
@@ -495,5 +599,22 @@
   }
   .pane :global(.xterm) {
     height: 100%;
+  }
+  /* Guide hover popup (guide CSS adapted to the dark terminal theme);
+     created dynamically per pane, hence :global scoped under .pane. */
+  .pane :global(div.xterm-link-popup) {
+    position: absolute;
+    z-index: 10;
+    font-size: small;
+    line-break: normal; /* auto doesn't work for WebKit */
+    padding: 4px;
+    min-width: 15em;
+    max-width: 80%;
+    border: thin solid;
+    border-radius: 6px;
+    background: #2b2b3d;
+    border-color: #4a6fa5;
+    color: #e6e6e6;
+    pointer-events: none;
   }
 </style>

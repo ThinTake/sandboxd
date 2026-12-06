@@ -32,6 +32,14 @@
 // are per-line), so a URL or path wrapped across terminal lines may not
 // be detected as a single link. Paths containing spaces are likewise
 // unsupported — whitespace ends a candidate token.
+//
+// Runtime roles (per the xterm.js link-handling guide): implicit
+// http/https URLs in plain output are matched by @xterm/addon-web-links,
+// not by this module — the URL cases above remain as detector
+// documentation and as the masking/classification logic reused below.
+// The custom link provider in TerminalTabs only surfaces `kind: 'file'`
+// links from `findLinks`. Explicit OSC 8 hyperlinks and implicit URLs
+// both route through `classifyLinkText` + `shouldActivateLink` here.
 
 export interface DetectedLink {
   /** 0-based character offset of the first character, into the line. */
@@ -296,4 +304,177 @@ export function resolveFilePath(cwd: string, rawPath: string): string {
     return '.';
   }
   return prefix + segments.join(separator);
+}
+
+// --- Link activation policy (xterm link-handling guide) --------------------
+//
+// Clicking a terminal link must never navigate on a plain click — that
+// would hijack ordinary text selection. Following the guide, activation
+// requires a modifier: Cmd (`metaKey`) on macOS, Ctrl elsewhere. Only
+// allowlisted targets may activate: http/https URLs open in a new tab,
+// and `file://` URIs / scheme-less file paths (typically from OSC 8
+// hyperlinks) open in the editor after an existence check by the caller.
+
+/** Minimal structural view of a mouse event, for pure/testable checks. */
+export interface LinkEventLike {
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+}
+
+/** Whether this app requires a modifier key to activate a terminal link. */
+export function linkRequiresModifier(): boolean {
+  return true;
+}
+
+/** Guide-style macOS detection: `/Mac/` tested against the platform. */
+export function isMacPlatform(
+  platform: string = typeof navigator !== 'undefined' ? navigator.platform : '',
+): boolean {
+  return /Mac/.test(platform);
+}
+
+/** The modifier name shown in hover hints: `Cmd` on macOS, else `Ctrl`. */
+export function requiredModifierName(isMac: boolean): string {
+  return isMac ? 'Cmd' : 'Ctrl';
+}
+
+/**
+ * Whether `event` carries the modifier required by the guide: Cmd on
+ * macOS, Ctrl everywhere else. Always true when no modifier is required.
+ */
+export function hasRequiredModifier(event: LinkEventLike, isMac: boolean): boolean {
+  if (!linkRequiresModifier()) return true;
+  return isMac ? event.metaKey === true : event.ctrlKey === true;
+}
+
+/** Result of classifying raw link text (implicit URL or OSC 8 URI/text). */
+export type ClassifiedLink =
+  | { kind: 'url'; url: string }
+  | { kind: 'file'; rawPath: string; line?: number; column?: number }
+  | { kind: 'other' };
+
+/**
+ * Convert a `file:` URI to a filesystem path: strip the scheme and an
+ * empty/`localhost` authority, drop any query/fragment, URL-decode, and
+ * un-prefix a Windows drive (`/C:/…` → `C:/…`). Returns null for other
+ * authorities (e.g. `file://server/share`), empty paths, and malformed
+ * percent-encoding.
+ */
+function fileUriToPath(uri: string): string | null {
+  let rest = uri.slice('file:'.length);
+  const cut = rest.search(/[?#]/);
+  if (cut >= 0) rest = rest.slice(0, cut);
+
+  let path: string;
+  if (rest.startsWith('//')) {
+    const after = rest.slice(2);
+    const slash = after.indexOf('/');
+    const authority = slash >= 0 ? after.slice(0, slash) : after;
+    if (authority !== '' && authority.toLowerCase() !== 'localhost') return null;
+    path = slash >= 0 ? after.slice(slash) : '/';
+  } else {
+    path = rest;
+  }
+  if (!path) return null;
+
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (/^\/[A-Za-z]:\//.test(path) || /^\/[A-Za-z]:$/.test(path)) path = path.slice(1);
+  return path;
+}
+
+/** Whether a scheme-less candidate looks path-like enough to try as a file. */
+function isPathLike(candidate: string): boolean {
+  if (!candidate) return false;
+  const tail = finalSegment(candidate);
+  if (!tail || tail === '.' || tail === '..') return false;
+  if (/[\\/]/.test(candidate)) return true;
+  return hasUsableExtension(tail);
+}
+
+/**
+ * Classify raw link text into the only shapes the terminal may act on:
+ * http/https URLs, `file:` URIs, and scheme-less file paths (OSC 8 with a
+ * relative/absolute path as its URI). Everything else — `javascript:`,
+ * `data:`, other schemes, URLs without a host, non-localhost `file://`
+ * authorities, plain prose — is `other` and must never activate.
+ *
+ * Scheme-less candidates first use `findLinks` (a full-line match keeps
+ * its parsed `rawPath`/`:line`); as a fallback for explicit OSC 8 links,
+ * any path-like text (separator-bearing, or a name with a usable
+ * extension) with an optional `:line[:col]` suffix is treated as a file
+ * path. The caller still existence-checks before opening anything, so a
+ * permissive classification can only ever no-op on a missing file.
+ */
+export function classifyLinkText(text: string): ClassifiedLink {
+  const t = text.trim();
+  if (!t || /\s/.test(t)) return { kind: 'other' };
+
+  if (/^https?:\/\//i.test(t)) {
+    const afterScheme = t.slice(t.indexOf('://') + 3);
+    let hostEnd = afterScheme.length;
+    for (const delim of ['/', '?', '#']) {
+      const idx = afterScheme.indexOf(delim);
+      if (idx >= 0 && idx < hostEnd) hostEnd = idx;
+    }
+    if (hostEnd <= 0) return { kind: 'other' };
+    return { kind: 'url', url: t };
+  }
+
+  if (/^file:/i.test(t)) {
+    const rawPath = fileUriToPath(t);
+    if (!rawPath) return { kind: 'other' };
+    return { kind: 'file', rawPath };
+  }
+
+  // Any other scheme is rejected outright — never open arbitrary schemes.
+  // A single-letter scheme is a Windows drive (`C:/…`, `C:\…`), and a
+  // dotted candidate followed by `:digits` is a `name.go:12` line suffix,
+  // not a scheme; both fall through to file-path handling.
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(t)?.[1];
+  if (scheme && scheme.length > 1) {
+    const rest = t.slice(scheme.length + 1);
+    const isLineSuffix = scheme.includes('.') && /^\d+(?::\d+)?$/.test(rest);
+    if (!isLineSuffix) return { kind: 'other' };
+  }
+
+  const detected = findLinks(t);
+  if (detected.length === 1 && detected[0].kind === 'file' && detected[0].text === t) {
+    const link: ClassifiedLink = { kind: 'file', rawPath: detected[0].rawPath ?? t };
+    if (detected[0].line !== undefined) link.line = detected[0].line;
+    if (detected[0].column !== undefined) link.column = detected[0].column;
+    return link;
+  }
+
+  // Permissive fallback (explicit OSC 8 paths without an extension, e.g.
+  // `src/utils`): strip an optional trailing `:line[:col]` and require a
+  // path-like remainder.
+  let rawPath = t;
+  let line: number | undefined;
+  let column: number | undefined;
+  const suffix = /:(\d+)(?::(\d+))?$/.exec(t);
+  if (suffix && suffix.index > 0 && !/^[A-Za-z]$/.test(t.slice(0, suffix.index))) {
+    rawPath = t.slice(0, suffix.index);
+    line = Number.parseInt(suffix[1], 10);
+    if (suffix[2] !== undefined) column = Number.parseInt(suffix[2], 10);
+  }
+  if (!isPathLike(rawPath)) return { kind: 'other' };
+  const fallback: ClassifiedLink = { kind: 'file', rawPath };
+  if (line !== undefined) fallback.line = line;
+  if (column !== undefined) fallback.column = column;
+  return fallback;
+}
+
+/**
+ * The activation gate shared by every terminal link mechanism: the
+ * target must classify as an allowlisted URL/file AND the event must
+ * carry the required modifier (Cmd on macOS, Ctrl elsewhere). Without
+ * the modifier this is always false, so text selection never navigates.
+ */
+export function shouldActivateLink(text: string, event: LinkEventLike, isMac: boolean): boolean {
+  if (classifyLinkText(text).kind === 'other') return false;
+  return hasRequiredModifier(event, isMac);
 }

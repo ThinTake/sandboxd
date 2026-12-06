@@ -145,17 +145,19 @@ func (a *API) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	info, statErr := os.Stat(resolved)
-	if statErr == nil && info.IsDir() {
+	// Any stat failure is treated as "target may not exist" here: a stat
+	// through a file component fails with ENOTDIR (not ErrNotExist) on
+	// Linux, and that case must surface as the 400 below from
+	// mkdirAllDir, not as an error here. Other failures (permissions)
+	// surface from mkdirAllDir / the write itself.
+	targetExists := statErr == nil
+	if targetExists && info.IsDir() {
 		writeError(w, http.StatusConflict, fmt.Sprintf("%q is a directory", resolved))
-		return
-	}
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		writeFileError(w, statErr)
 		return
 	}
 
 	force := truthy(r.URL.Query().Get("force"))
-	if statErr == nil && !force && info.Size() > 0 && existingFileIsBinary(resolved) {
+	if targetExists && !force && info.Size() > 0 && existingFileIsBinary(resolved) {
 		writeError(w, http.StatusConflict,
 			"refusing to overwrite a binary file with text; pass ?force=1 to replace it")
 		return
@@ -177,18 +179,24 @@ func (a *API) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Create missing parent directories (recursively) instead of
+	// erroring, so PUT a/b/c/file.txt works in one call. `resolved` has
+	// already passed PathGuard resolution above, so directories are only
+	// ever created inside the guard-approved path.
 	if parent := filepath.Dir(resolved); parent != resolved {
-		if parentInfo, err := os.Stat(parent); err != nil {
+		notDir, err := mkdirAllDir(parent)
+		if err != nil {
 			writeFileError(w, err)
 			return
-		} else if !parentInfo.IsDir() {
+		}
+		if notDir {
 			writeError(w, http.StatusBadRequest, "parent path is not a directory")
 			return
 		}
 	}
 
 	perm := os.FileMode(0o644)
-	if statErr == nil {
+	if targetExists {
 		perm = info.Mode().Perm()
 	}
 	if err := os.WriteFile(resolved, data, perm); err != nil {
@@ -215,26 +223,22 @@ func (a *API) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Only an existing target conflicts (409). Any stat failure falls
+	// through to mkdirAllDir, which classifies a file component in the
+	// path as the 400 below rather than surfacing ENOTDIR as a 500.
 	if _, err := os.Stat(resolved); err == nil {
 		writeError(w, http.StatusConflict, fmt.Sprintf("%q already exists", resolved))
 		return
-	} else if !errors.Is(err, os.ErrNotExist) {
+	}
+	// The target directory (and any missing parents) is created
+	// recursively, so nested paths like a/b/c work in one call.
+	notDir, err := mkdirAllDir(resolved)
+	if err != nil {
 		writeFileError(w, err)
 		return
 	}
-	if parent := filepath.Dir(resolved); parent != resolved {
-		info, err := os.Stat(parent)
-		if err != nil {
-			writeFileError(w, err)
-			return
-		}
-		if !info.IsDir() {
-			writeError(w, http.StatusBadRequest, "parent path is not a directory")
-			return
-		}
-	}
-	if err := os.Mkdir(resolved, 0o755); err != nil {
-		writeFileError(w, err)
+	if notDir {
+		writeError(w, http.StatusBadRequest, "parent path is not a directory")
 		return
 	}
 	writeFileMetadata(w, http.StatusCreated, resolved)
@@ -246,12 +250,14 @@ func (a *API) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	info, err := os.Stat(dir)
+	// Create the destination directory (and any missing parents) when it
+	// does not exist yet; `dir` has already passed PathGuard resolution.
+	notDir, err := mkdirAllDir(dir)
 	if err != nil {
 		writeFileError(w, err)
 		return
 	}
-	if !info.IsDir() {
+	if notDir {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%q is not a directory", dir))
 		return
 	}
@@ -440,6 +446,51 @@ func (a *API) resolveQueryPath(r *http.Request) (string, error) {
 		value = "."
 	}
 	return a.guard.Resolve(value)
+}
+
+// mkdirAllDir creates dir and any missing parents (os.MkdirAll semantics),
+// reporting notDir=true when dir itself or the nearest existing ancestor is
+// a non-directory — callers map that to the historical 400 "parent path is
+// not a directory" instead of a 500 from MkdirAll, and nothing is created.
+// Other failures (permissions, races) are returned for writeFileError.
+func mkdirAllDir(dir string) (notDir bool, err error) {
+	dir = filepath.Clean(dir)
+	if info, statErr := os.Stat(dir); statErr == nil {
+		return !info.IsDir(), nil
+	}
+	// The directory does not (fully) exist. Walk up to the nearest
+	// existing ancestor before creating anything: if it is a file,
+	// MkdirAll would fail part-way (and could leave partial directories
+	// behind on some paths). Walking on any stat error — not just
+	// ErrNotExist — also classifies the ENOTDIR that a stat through a
+	// file component returns on Linux (portable across hosts).
+	if info, found := nearestExisting(filepath.Dir(dir)); found && !info.IsDir() {
+		return true, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		// A component may have become a non-directory since the check
+		// above (race); re-walk to classify rather than surfacing a 500.
+		if info, found := nearestExisting(dir); found && !info.IsDir() {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+// nearestExisting returns the nearest existing ancestor of (or target
+// itself) path, walking up on any stat error until the volume root.
+func nearestExisting(path string) (os.FileInfo, bool) {
+	for current := filepath.Clean(path); ; {
+		if info, err := os.Stat(current); err == nil {
+			return info, true
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil, false
+		}
+		current = parent
+	}
 }
 
 func writeFileMetadata(w http.ResponseWriter, status int, path string) {
