@@ -32,6 +32,20 @@ services:
       timeout: 3s
       retries: 5
       start_period: 10s
+    networks:
+      - sandbox-network
+
+  tunnel:
+    container_name: cloudflare-tunnel
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - sandbox-network
 
 volumes:
   sandboxd-workspace:
+
+networks:
+  sandbox-network:
+    driver: bridge
