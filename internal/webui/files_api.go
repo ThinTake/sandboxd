@@ -70,11 +70,25 @@ func (a *API) handleFileList(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue // raced with a delete; skip the vanished entry
 		}
+		isSymlink := entry.Type()&os.ModeSymlink != 0
+		isDir := entry.IsDir()
+		if isSymlink {
+			// DirEntry.IsDir uses lstat, so a symlink-to-directory would
+			// show as a file and clicking it would 400 in the content
+			// handler. Report the target's kind (os.Stat follows links);
+			// broken symlinks are files. Size/mod_time/permissions stay
+			// the lstat values to preserve existing listing metadata.
+			if targetInfo, statErr := os.Stat(filepath.Join(resolved, entry.Name())); statErr == nil {
+				isDir = targetInfo.IsDir()
+			} else {
+				isDir = false
+			}
+		}
 		entries = append(entries, fileEntry{
 			Name:        entry.Name(),
 			Path:        filepath.Join(resolved, entry.Name()),
-			IsDir:       entry.IsDir(),
-			IsSymlink:   entry.Type()&os.ModeSymlink != 0,
+			IsDir:       isDir,
+			IsSymlink:   isSymlink,
 			Size:        info.Size(),
 			ModTime:     info.ModTime().UTC(),
 			Permissions: info.Mode().String(),

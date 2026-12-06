@@ -98,9 +98,9 @@ func (g *Group) grep(ctx context.Context, args grepArgs) *mcp.CallToolResult {
 	runCtx, cancel := context.WithTimeout(ctx, grepTimeout)
 	defer cancel()
 
-	matches, truncated, searchErr := grepWithRipgrep(runCtx, cancel, target, info.IsDir(), args, limit)
+	matches, truncated, searchErr := grepWithRipgrepGuarded(runCtx, cancel, g.guard, target, info.IsDir(), args, limit)
 	if errors.Is(searchErr, exec.ErrNotFound) {
-		matches, truncated, searchErr = grepFallback(runCtx, target, info.IsDir(), args, limit)
+		matches, truncated, searchErr = grepFallbackWithGuard(runCtx, g.guard, target, info.IsDir(), args, limit)
 	}
 	if searchErr != nil {
 		if runCtx.Err() == context.DeadlineExceeded {
@@ -122,15 +122,27 @@ func (g *Group) grep(ctx context.Context, args grepArgs) *mcp.CallToolResult {
 	return textResult("%s", b.String())
 }
 
-// grepWithRipgrep runs `rg --json`. It stops reading and cancels the process as
-// soon as limit+1 matches were seen so very broad searches stay bounded.
+// grepWithRipgrep runs `rg --json` following symlinks (legacy behaviour,
+// preserved for direct callers/tests).
 func grepWithRipgrep(ctx context.Context, cancel context.CancelFunc, target string, isDir bool, args grepArgs, limit int) ([]grepMatch, bool, error) {
+	return grepWithRipgrepGuarded(ctx, cancel, nil, target, isDir, args, limit)
+}
+
+// grepWithRipgrepGuarded is grepWithRipgrep with PathGuard awareness: when
+// external paths are disallowed it passes --no-follow so rg neither follows
+// symlinked directories nor reads symlinked files pointing outside.
+// It stops reading and cancels the process as soon as limit+1 matches were
+// seen so very broad searches stay bounded.
+func grepWithRipgrepGuarded(ctx context.Context, cancel context.CancelFunc, guard *PathGuard, target string, isDir bool, args grepArgs, limit int) ([]grepMatch, bool, error) {
 	rgPath, err := exec.LookPath("rg")
 	if err != nil {
 		return nil, false, exec.ErrNotFound
 	}
 
 	cmdArgs := []string{"--json", "--no-config", "--color", "never"}
+	if guard != nil && !guard.AllowExternal() {
+		cmdArgs = append(cmdArgs, "--no-follow")
+	}
 	if args.Literal {
 		cmdArgs = append(cmdArgs, "--fixed-strings")
 	}
@@ -233,6 +245,15 @@ func grepWithRipgrep(ctx context.Context, cancel context.CancelFunc, target stri
 
 // grepFallback implements the search in pure Go when ripgrep is unavailable.
 func grepFallback(ctx context.Context, target string, isDir bool, args grepArgs, limit int) ([]grepMatch, bool, error) {
+	return grepFallbackWithGuard(ctx, nil, target, isDir, args, limit)
+}
+
+// grepFallbackWithGuard is grepFallback with PathGuard awareness: when
+// external paths are disallowed, candidates whose symlink-evaluated target
+// escapes the workspace are skipped (WalkDir does not descend symlinked
+// dirs, but symlinked files pass the IsDir check and would otherwise be
+// read). Internal symlinks keep working. A nil guard allows every path.
+func grepFallbackWithGuard(ctx context.Context, guard *PathGuard, target string, isDir bool, args grepArgs, limit int) ([]grepMatch, bool, error) {
 	expression := args.Pattern
 	if args.Literal {
 		expression = regexp.QuoteMeta(expression)
@@ -252,6 +273,9 @@ func grepFallback(ctx context.Context, target string, isDir bool, args grepArgs,
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
+		}
+		if guard != nil && !guard.PathWithinWorkspace(filePath) {
+			return nil
 		}
 		data, err := os.ReadFile(filePath)
 		if err != nil {

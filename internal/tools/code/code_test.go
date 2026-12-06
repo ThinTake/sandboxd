@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -179,6 +180,61 @@ func TestCodeRunTimeout(t *testing.T) {
 	}
 	if result.ExitCode == 0 {
 		t.Errorf("exit_code = 0, want non-zero for a killed snippet")
+	}
+}
+
+// Issue 3: on timeout the whole process tree must be killed, including a
+// child that inherits stdout (so a pipe-EOF hang must not occur) and would
+// otherwise write a marker file after a delay.
+func TestCodeRunTimeoutKillsProcessTree(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("python3 is not installed: %v", err)
+	}
+	group, workspace := newTestCodeGroup(t)
+
+	markerDir := filepath.Join(workspace, "marker")
+	if err := os.MkdirAll(markerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(markerDir) })
+	marker := filepath.Join(markerDir, "survived.txt")
+
+	childCode := "import time; time.sleep(1.2); open('" + filepath.ToSlash(marker) + "', 'w').write('survived')"
+	childLit, err := json.Marshal(childCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := fmt.Sprintf("import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', %s])\ntime.sleep(30)\n", childLit)
+
+	started := time.Now()
+	result := decodeCodeResult(t, group.codeRun(context.Background(), codeRunArgs{
+		Language: "python",
+		Code:     code,
+		Timeout:  800,
+	}))
+	elapsed := time.Since(started)
+
+	if !result.TimedOut {
+		t.Errorf("timed_out = false, want true (exit_code=%d)", result.ExitCode)
+	}
+	if result.ExitCode == 0 {
+		t.Errorf("exit_code = 0, want non-zero for a killed snippet")
+	}
+	// Prompt return proves the tree was killed, not merely WaitDelay-expiry
+	// (which would take ~5s after the 800ms timeout) nor a pipe-EOF hang.
+	if elapsed > 4*time.Second {
+		t.Fatalf("tree-kill run took %s, want prompt return (<4s)", elapsed)
+	}
+
+	// Wait past the child's 1.2s delay (from roughly the run start) and
+	// assert the marker never appeared.
+	if wait := 2500*time.Millisecond - elapsed; wait > 0 {
+		time.Sleep(wait)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("marker %q exists; child survived the timeout kill", marker)
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat marker: %v", err)
 	}
 }
 

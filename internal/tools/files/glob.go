@@ -104,6 +104,12 @@ func (g *Group) glob(ctx context.Context, args globArgs) *mcp.CallToolResult {
 		if !args.Hidden && strings.HasPrefix(d.Name(), ".") {
 			return nil
 		}
+		// Symlinked files pass the IsDir check above; when external paths
+		// are disallowed, never list a candidate whose evaluated target
+		// escapes the workspace. Internal symlinks keep working.
+		if !g.guard.PathWithinWorkspace(p) {
+			return nil
+		}
 
 		rel, err := filepath.Rel(root, p)
 		if err != nil {

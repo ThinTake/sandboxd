@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -52,6 +53,63 @@ func (g *PathGuard) Workspace() string {
 // AllowExternal reports whether paths outside the workspace are permitted.
 func (g *PathGuard) AllowExternal() bool {
 	return g != nil && g.allowExternal
+}
+
+// WithinWorkspace reports whether resolved (an absolute path with symlinks
+// already evaluated by the caller) lies inside the workspace. When external
+// paths are allowed every path qualifies.
+func (g *PathGuard) WithinWorkspace(resolved string) bool {
+	if g == nil {
+		return false
+	}
+	if g.allowExternal {
+		return true
+	}
+	return isWithin(g.workspaceResolved, filepath.Clean(resolved))
+}
+
+// PathWithinWorkspace evaluates symlinks in path and reports whether the real
+// target lies inside the workspace. It returns false when the guard is nil,
+// external paths are disallowed and the target cannot be evaluated (for
+// example a broken symlink), so callers that must not read outside the
+// workspace can simply skip such candidates. When external paths are allowed
+// it always returns true.
+func (g *PathGuard) PathWithinWorkspace(path string) bool {
+	if g == nil {
+		return false
+	}
+	if g.allowExternal {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	return g.WithinWorkspace(resolved)
+}
+
+// pathCaseInsensitive reports whether the host filesystem treats paths
+// case-insensitively. It is a package variable (rather than a constant) so
+// tests on a Windows host can exercise the case-sensitive branch. Tests
+// overriding it must not run in parallel with other tests.
+var pathCaseInsensitive = runtime.GOOS == "windows"
+
+// sameFilePath reports whether two paths denote the same file, honouring the
+// host platform's case sensitivity: case-insensitive on Windows, exact on
+// Linux and other platforms.
+func sameFilePath(a, b string) bool {
+	return sameFilePathWithCase(a, b, pathCaseInsensitive)
+}
+
+// sameFilePathWithCase is sameFilePath with an explicit case sensitivity,
+// factored out so the Linux branch is unit-testable on Windows hosts.
+func sameFilePathWithCase(a, b string, caseInsensitive bool) bool {
+	a = filepath.Clean(a)
+	b = filepath.Clean(b)
+	if caseInsensitive {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // Resolve turns p into a clean absolute path. Relative paths are joined to the

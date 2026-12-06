@@ -967,6 +967,52 @@ func TestFilesPathEscapeRejected(t *testing.T) {
 	}
 }
 
+// Issue 5: a symlink to a directory must list as is_dir:true (with
+// is_symlink:true); a broken symlink lists as is_dir:false without error.
+func TestFileListSymlinkDirReportsIsDir(t *testing.T) {
+	env := newTestEnv(t, 1, false)
+	realDir := filepath.Join(env.workspace, "realdir")
+	writeWorkspaceFile(t, filepath.Join(realDir, "inside.txt"), "inside\n")
+	if err := os.Symlink(realDir, filepath.Join(env.workspace, "linkdir")); err != nil {
+		t.Skipf("cannot create symlinks on this host: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(env.workspace, "missing-target"), filepath.Join(env.workspace, "broken-link")); err != nil {
+		t.Skipf("cannot create symlinks on this host: %v", err)
+	}
+
+	resp := env.request(t, http.MethodGet, "/api/v1/files?path=", nil, "", true)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("list status = %d, want 200: %s", resp.StatusCode, body)
+	}
+	listing := decodeResponse[struct {
+		Path    string      `json:"path"`
+		Entries []fileEntry `json:"entries"`
+	}](t, resp)
+
+	byName := make(map[string]fileEntry, len(listing.Entries))
+	for _, e := range listing.Entries {
+		byName[e.Name] = e
+	}
+	linkDir, ok := byName["linkdir"]
+	if !ok {
+		t.Fatalf("listing missing linkdir: %+v", listing.Entries)
+	}
+	if !linkDir.IsDir || !linkDir.IsSymlink {
+		t.Errorf("linkdir = %+v, want is_dir:true is_symlink:true", linkDir)
+	}
+	broken, ok := byName["broken-link"]
+	if !ok {
+		t.Fatalf("listing missing broken-link: %+v", listing.Entries)
+	}
+	if broken.IsDir || !broken.IsSymlink {
+		t.Errorf("broken-link = %+v, want is_dir:false is_symlink:true", broken)
+	}
+	if rd := byName["realdir"]; !rd.IsDir || rd.IsSymlink {
+		t.Errorf("realdir = %+v, want is_dir:true is_symlink:false", rd)
+	}
+}
+
 func TestFilesNotFoundAndAuth(t *testing.T) {
 	env := newTestEnv(t, 1, false)
 

@@ -169,10 +169,24 @@ func runRust(ctx context.Context, runtimePath, tmpDir, srcPath, workdir string) 
 	return result, nil
 }
 
+// configureCommand isolates cmd in its own process group/tree (see the
+// platform files), kills the whole tree on context cancellation, and bounds
+// how long Run waits for inherited stdout/stderr pipes to close. It is
+// applied in runCommand so every spawned command (interpreter runs,
+// `go run`, rustc compile and the compiled binary) gets it.
+func configureCommand(cmd *exec.Cmd) {
+	configureProcessGroup(cmd)
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Cancel = func() error {
+		return killProcessTree(cmd)
+	}
+}
+
 func runCommand(cmd *exec.Cmd, name string) (runResult, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	configureCommand(cmd)
 
 	err := cmd.Run()
 	result := runResult{

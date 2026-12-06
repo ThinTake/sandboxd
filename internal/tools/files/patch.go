@@ -49,6 +49,80 @@ type plannedPatchOp struct {
 	perm   fs.FileMode
 }
 
+// virtualEntry is the pre-flight (virtual filesystem) state of one path:
+// whether it exists in the cumulative state after the operations validated
+// so far, and its content/permissions when known. Content is loaded lazily
+// from disk on first need (hasData=false until then).
+type virtualEntry struct {
+	path    string // first resolved path seen for this entry
+	exists  bool
+	isDir   bool
+	perm    fs.FileMode
+	data    []byte
+	hasData bool
+}
+
+// patchVirtualFS simulates cumulative intra-patch state during pre-flight,
+// seeded lazily from disk (existence + stat on first touch, content on first
+// update). Keys honour the host platform's case sensitivity via
+// pathCaseInsensitive, so on Windows Foo.txt and foo.txt share one entry
+// while on Linux they are distinct.
+type patchVirtualFS struct {
+	entries map[string]*virtualEntry
+}
+
+func newPatchVirtualFS() *patchVirtualFS {
+	return &patchVirtualFS{entries: make(map[string]*virtualEntry)}
+}
+
+func patchVirtualKey(path string) string {
+	clean := filepath.Clean(path)
+	if pathCaseInsensitive {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+// load returns the virtual entry for path, seeding it from disk on first
+// touch. A non-NotExist stat error is returned to the caller to wrap in its
+// operation-specific message.
+func (v *patchVirtualFS) load(path string) (*virtualEntry, error) {
+	key := patchVirtualKey(path)
+	if entry, ok := v.entries[key]; ok {
+		return entry, nil
+	}
+	entry := &virtualEntry{path: filepath.Clean(path), perm: 0o644}
+	info, err := os.Stat(entry.path)
+	switch {
+	case err == nil:
+		entry.exists = true
+		entry.isDir = info.IsDir()
+		if perm := info.Mode().Perm(); perm != 0 {
+			entry.perm = perm
+		}
+	case os.IsNotExist(err):
+		entry.exists = false
+	default:
+		return nil, err
+	}
+	v.entries[key] = entry
+	return entry, nil
+}
+
+// loadData fills entry.data from disk if it was not produced virtually.
+func (v *patchVirtualFS) loadData(entry *virtualEntry) error {
+	if entry.hasData {
+		return nil
+	}
+	data, err := os.ReadFile(entry.path)
+	if err != nil {
+		return err
+	}
+	entry.data = data
+	entry.hasData = true
+	return nil
+}
+
 func (g *Group) patch(ctx context.Context, args patchArgs) *mcp.CallToolResult {
 	_ = ctx
 
@@ -61,7 +135,13 @@ func (g *Group) patch(ctx context.Context, args patchArgs) *mcp.CallToolResult {
 	}
 
 	// Pre-flight: resolve every path and compute every resulting file in
-	// memory before touching the filesystem.
+	// memory before touching the filesystem. A virtual filesystem seeded
+	// lazily from disk tracks cumulative state, so intra-patch conflicts
+	// (duplicate adds, add+move to same destination, update after delete,
+	// ...) fail here with zero disk mutations, while valid sequences such
+	// as delete-then-add or add-then-update validate against the virtual
+	// content produced by earlier operations.
+	vfs := newPatchVirtualFS()
 	planned := make([]plannedPatchOp, 0, len(ops))
 	for i, op := range ops {
 		path, err := g.guard.Resolve(op.path)
@@ -70,65 +150,91 @@ func (g *Group) patch(ctx context.Context, args patchArgs) *mcp.CallToolResult {
 		}
 		plan := plannedPatchOp{op: op, path: path, perm: 0o644}
 
+		entry, err := vfs.load(path)
+		if err != nil {
+			switch op.kind {
+			case patchAdd:
+				return errorf("patch: add %q: %v", op.path, err)
+			case patchUpdate:
+				return errorf("patch: update %q: %v", op.path, err)
+			default:
+				return errorf("patch: delete %q: %v", op.path, err)
+			}
+		}
+
 		switch op.kind {
 		case patchAdd:
-			if _, err := os.Stat(path); err == nil {
+			if entry.exists {
 				return errorf("patch: add %q: file already exists", op.path)
-			} else if !os.IsNotExist(err) {
-				return errorf("patch: add %q: %v", op.path, err)
 			}
 			plan.data = []byte(strings.Join(op.addLines, "\n"))
 			if len(op.addLines) > 0 {
 				plan.data = append(plan.data, '\n')
 			}
+			entry.exists = true
+			entry.isDir = false
+			entry.perm = 0o644
+			entry.data = plan.data
+			entry.hasData = true
 		case patchUpdate:
-			info, err := os.Stat(path)
-			if err != nil {
-				if os.IsNotExist(err) {
-					return errorf("patch: update %q: file does not exist", op.path)
-				}
-				return errorf("patch: update %q: %v", op.path, err)
+			if !entry.exists {
+				return errorf("patch: update %q: file does not exist", op.path)
 			}
-			if info.IsDir() {
+			if entry.isDir {
 				return errorf("patch: update %q: path is a directory", op.path)
 			}
-			data, err := os.ReadFile(path)
-			if err != nil {
+			if err := vfs.loadData(entry); err != nil {
 				return errorf("patch: update %q: %v", op.path, err)
 			}
-			lines, trailing := patchSplit(data)
+			lines, trailing := patchSplit(entry.data)
 			updated, err := applyPatchHunks(lines, op.hunks)
 			if err != nil {
 				return errorf("patch: update %q: %v", op.path, err)
 			}
 			plan.data = patchJoin(updated, trailing)
-			plan.perm = info.Mode().Perm()
+			plan.perm = entry.perm
 
 			if op.moveTo != "" {
 				movePath, err := g.guard.Resolve(op.moveTo)
 				if err != nil {
 					return errorf("patch: move %q to %q: %v", op.path, op.moveTo, err)
 				}
-				if !sameFilePath(movePath, path) {
-					if _, err := os.Stat(movePath); err == nil {
-						return errorf("patch: move %q to %q: destination already exists", op.path, op.moveTo)
-					} else if !os.IsNotExist(err) {
+				plan.moveTo = movePath
+				if sameFilePath(movePath, path) {
+					entry.data = plan.data
+					entry.hasData = true
+				} else {
+					dest, err := vfs.load(movePath)
+					if err != nil {
 						return errorf("patch: move %q to %q: %v", op.path, op.moveTo, err)
 					}
+					if dest.exists {
+						return errorf("patch: move %q to %q: destination already exists", op.path, op.moveTo)
+					}
+					dest.exists = true
+					dest.isDir = false
+					dest.perm = plan.perm
+					dest.data = plan.data
+					dest.hasData = true
+					entry.exists = false
+					entry.isDir = false
+					entry.data = nil
+					entry.hasData = false
 				}
-				plan.moveTo = movePath
+			} else {
+				entry.data = plan.data
+				entry.hasData = true
 			}
 		case patchDelete:
-			info, err := os.Stat(path)
-			if err != nil {
-				if os.IsNotExist(err) {
-					return errorf("patch: delete %q: file does not exist", op.path)
-				}
-				return errorf("patch: delete %q: %v", op.path, err)
+			if !entry.exists {
+				return errorf("patch: delete %q: file does not exist", op.path)
 			}
-			if info.IsDir() {
+			if entry.isDir {
 				return errorf("patch: delete %q: path is a directory (use the delete tool)", op.path)
 			}
+			entry.exists = false
+			entry.data = nil
+			entry.hasData = false
 		}
 		planned = append(planned, plan)
 	}
@@ -383,11 +489,4 @@ func patchJoin(lines []string, trailingNewline bool) []byte {
 		text += "\n"
 	}
 	return []byte(text)
-}
-
-func sameFilePath(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
