@@ -302,7 +302,11 @@
     };
     tabs.push(tab);
     activePath = requested;
-    await loadTab(tab, requested);
+    // Pass the $state-proxied tab (as stored in `tabs`) into loadTab, not the
+    // raw object created above: mutations through the raw reference bypass
+    // Svelte 5's reactive proxies, so status transitions (loading -> ready)
+    // would never re-render and the pane would stick on "Loading…".
+    await loadTab(findTab(requested) ?? tab, requested);
   }
 
   // Open-request nonce from App: fires on every FileManager selection, so
