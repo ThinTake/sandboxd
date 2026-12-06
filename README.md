@@ -1,0 +1,365 @@
+# sandboxd
+
+`sandboxd` is a single-binary Go daemon that runs inside a Docker container and
+gives AI agents an isolated computer to work in — files, shell, and code
+execution over MCP (Model Context Protocol) — paired with an embedded web UI
+(file manager + multi-tab terminal) for human inspection and intervention.
+
+- **For agents:** MCP Streamable HTTP endpoint at `/mcp` with `files`, `shell`,
+  and `code` tool groups that can be enabled/disabled independently.
+- **For humans:** a Svelte 5 web UI at `/ui/` with a file manager, text/image/PDF
+  editor, and persistent multi-tab terminals (real PTYs).
+- **Auth (v1):** shared Bearer API key for MCP and the web UI (session cookie for
+  the browser). The daemon refuses to start in bearer mode with no keys configured.
+
+```text
+AI agent / MCP client ──Bearer──▶ POST /mcp ─┐
+Human browser         ──cookie──▶ /ui/ + REST/WS API ─┼─▶ sandboxd ─▶ /workspace, shell, code
+                                                      ┘
+```
+
+---
+
+## Quick start (Docker, recommended)
+
+Prerequisite: Docker (Desktop on Windows/macOS, engine on Linux).
+
+```bash
+# 1. Build the image (multi-stage: Node builds the UI, Go builds the binary)
+docker build -f docker/Dockerfile -t sandboxd:latest .
+
+# 2. Run it (loopback-only port publish; workspace persisted in a named volume).
+#    Pick a real secret for SANDBOX_API_KEY — anyone with the key controls the sandbox.
+docker run --rm -it --name sandboxd \
+  -p 127.0.0.1:8080:8080 \
+  -e SANDBOX_API_KEY='replace-with-a-long-random-secret' \
+  -v sandboxd-workspace:/workspace \
+  sandboxd:latest
+```
+
+On Windows (PowerShell) the same `docker run` works; for a host-folder workspace
+use `-v C:\path\to\workspace:/workspace` instead of the named volume.
+
+Then:
+
+```bash
+# Health check (no auth needed)
+curl http://127.0.0.1:8080/healthz        # → ok
+
+# Open the web UI and log in with your API key
+# http://127.0.0.1:8080/ui/
+```
+
+Stop with `Ctrl+C` (foreground) or `docker stop sandboxd`.
+
+### Run with `make`
+
+```bash
+make docker-build
+SANDBOX_API_KEY='your-secret' make docker-run   # binds 127.0.0.1:8080, mounts ./workspace
+```
+
+(`make docker-run` uses a clearly-marked dev-default key if you don't pass one —
+always override it.)
+
+---
+
+## Run without Docker (local development)
+
+Prerequisites: **Go 1.25+**, **Node 20+** (the Docker build uses Node 22) and npm.
+For `code_run` and the shell tools you'll also want `bash`, `python3`, `node`,
+`go`, and optionally `ripgrep` (`rg`) — `grep` falls back to a pure-Go search
+when `rg` is missing.
+
+```bash
+# Optional: rebuild the frontend (a built bundle is committed in
+# internal/webui/dist, so `go build` works without Node on a fresh checkout)
+cd web && npm ci && npm run build && cd ..
+
+# Configure: env var or a config file (see Configuration below)
+export SANDBOX_API_KEY='dev-secret-123'
+
+# Build and run the single binary
+go build -o sandboxd ./cmd/sandboxd
+./sandboxd
+```
+
+Defaults assume Linux paths (`/workspace`, `/bin/bash`). On Windows/macOS, point
+them at your machine, e.g.:
+
+```bash
+SANDBOX_SERVER_WORKSPACE_DIR="$PWD/workspace" SANDBOX_SERVER_LOG_DIR="$PWD/logs" ./sandboxd
+```
+
+> **Platform note:** the product target is Linux (Docker). On a Windows host the
+> daemon builds and mostly works, but PTY sessions and process-group kills use
+> fallbacks — use Docker (or WSL2) for the real terminal semantics.
+
+---
+
+## Configuration
+
+Precedence: **built-in defaults → YAML file → `SANDBOX_*` environment variables.**
+
+- YAML path: `$SANDBOX_CONFIG`, else `/etc/sandboxd/config.yaml` if it exists.
+  Start from [`config.example.yaml`](config.example.yaml).
+- Fails fast at startup if `auth.mode: bearer` and no API keys are configured.
+
+| Setting | YAML | Environment variable | Default |
+|---|---|---|---|
+| Listen address | `server.listen` | `SANDBOX_SERVER_LISTEN` | `:8080` |
+| Workspace dir | `server.workspace_dir` | `SANDBOX_SERVER_WORKSPACE_DIR` | `/workspace` |
+| Shell job log dir | `server.log_dir` | `SANDBOX_SERVER_LOG_DIR` | `/tmp/sandboxd-logs` |
+| Auth mode (`bearer`\|`none`) | `auth.mode` | `SANDBOX_AUTH_MODE` | `bearer` |
+| API keys (comma-separated) | `auth.api_keys` | `SANDBOX_API_KEY` (alias `SANDBOX_AUTH_API_KEYS`) | — |
+| Files tools enabled | `tools.files.enabled` | `SANDBOX_TOOLS_FILES_ENABLED` | `true` |
+| Allow paths outside workspace | `tools.files.allow_external_paths` | `SANDBOX_TOOLS_FILES_ALLOW_EXTERNAL_PATHS` | `true` |
+| Shell tools enabled | `tools.shell.enabled` | `SANDBOX_TOOLS_SHELL_ENABLED` | `true` |
+| Shell binary | `tools.shell.shell_bin` | `SANDBOX_TOOLS_SHELL_BIN` | `/bin/bash` |
+| Shell default timeout (ms) | `tools.shell.default_timeout_ms` | `SANDBOX_TOOLS_SHELL_DEFAULT_TIMEOUT_MS` | `120000` |
+| Shell inline output cap (bytes) | `tools.shell.max_output_bytes` | `SANDBOX_TOOLS_SHELL_MAX_OUTPUT_BYTES` | `51200` |
+| Code tools enabled | `tools.code.enabled` | `SANDBOX_TOOLS_CODE_ENABLED` | `true` |
+| Code default timeout (ms) | `tools.code.default_timeout_ms` | `SANDBOX_TOOLS_CODE_DEFAULT_TIMEOUT_MS` | `60000` |
+| Code runtimes (comma-separated) | `tools.code.runtimes` | `SANDBOX_TOOLS_CODE_RUNTIMES` | `python3,node,go,rust,bash` |
+| Web UI enabled | `tools.web_ui.enabled` | `SANDBOX_TOOLS_WEB_UI_ENABLED` | `true` |
+| Max terminal tabs | `tools.web_ui.max_terminal_tabs` | `SANDBOX_TOOLS_WEB_UI_MAX_TERMINAL_TABS` | `10` |
+
+Disabling a tool group removes its tools from MCP `tools/list` entirely
+(e.g. `SANDBOX_TOOLS_CODE_ENABLED=false` removes `code_run`). Disabling the web
+UI removes `/ui/` and all `/api/v1/*` routes (except auth) with 404s.
+`auth.mode: none` disables authentication entirely — **development only, never
+expose it.**
+
+---
+
+## Authentication
+
+One shared mechanism for MCP, REST, and WebSocket:
+
+- **API clients:** `Authorization: Bearer <key>` header. Multiple keys are
+  supported (comma-separated in `SANDBOX_API_KEY`); keys are compared in
+  constant time against SHA-256 hashes.
+- **Browser:** open `/ui/`, enter the key at the login gate. The UI calls
+  `POST /api/v1/auth/login` with JSON `{"api_key": "<key>"}` and receives an
+  `HttpOnly; SameSite=Strict` session cookie (`sandboxd_session`, 12 h).
+  `GET /api/v1/auth/status` reports session validity; `POST /api/v1/auth/logout`
+  clears the cookie (requires auth). Rotating keys invalidates existing sessions.
+
+Unauthenticated requests to protected routes get `401`. `GET /healthz` and the
+static `/ui/` assets are the only unauthenticated surfaces — static assets
+contain no secrets; every API route stays protected.
+
+---
+
+## Using MCP (agents and clients)
+
+Endpoint: `POST http://127.0.0.1:8080/mcp` (Streamable HTTP transport) with the
+Bearer header. Most MCP clients accept a server entry like:
+
+```json
+{
+  "mcpServers": {
+    "sandboxd": {
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": { "Authorization": "Bearer <your-api-key>" }
+    }
+  }
+}
+```
+
+### Try it with curl
+
+```bash
+KEY='your-api-key'
+BASE='http://127.0.0.1:8080/mcp'
+HDRS=(-H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+      -H "Accept: application/json, text/event-stream")
+
+# 1. Initialize — note the Mcp-Session-Id response header
+curl -si -X POST "$BASE" "${HDRS[@]}" -d '{
+  "jsonrpc":"2.0","id":1,"method":"initialize",
+  "params":{"protocolVersion":"2025-06-18","capabilities":{},
+            "clientInfo":{"name":"my-client","version":"0.1.0"}}}'
+SID='<value of Mcp-Session-Id header>'
+
+# 2. Acknowledge initialization
+curl -X POST "$BASE" "${HDRS[@]}" -H "Mcp-Session-Id: $SID" \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+# 3. List tools
+curl -X POST "$BASE" "${HDRS[@]}" -H "Mcp-Session-Id: $SID" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+
+# 4. Call a tool (code_run)
+curl -X POST "$BASE" "${HDRS[@]}" -H "Mcp-Session-Id: $SID" -d '{
+  "jsonrpc":"2.0","id":3,"method":"tools/call",
+  "params":{"name":"code_run","arguments":{"language":"python","code":"print(6*7)"}}}'
+# → {"stdout":"42\n","stderr":"","exit_code":0,...}
+```
+
+> PowerShell corrupts inline JSON quoting — write the payload to a file and use
+> `curl.exe ... --data @payload.json` instead.
+
+### Tool reference
+
+#### `files` group (paths resolve against `workspace_dir`)
+
+| Tool | Parameters | Behaviour |
+|---|---|---|
+| `read` | `path`*, `offset`, `limit` (default 2000) | Directory → sorted listing with sizes. Text → numbered lines, ≤2000 lines / 50 KiB per page, long lines truncated, pagination metadata. PNG/JPEG/GIF/WebP/PDF ≤ 20 MiB → returned inline; other binary or >20 MiB → clear error. |
+| `glob` | `pattern`* (`**` supported), `path`, `hidden`, `limit` (100) | 30 s timeout, newest-mtime first, skips dot-dirs (incl. `.git`) unless `hidden:true`, reports truncation. |
+| `grep` | `pattern`*, `path`, `include` (glob), `literal`, `caseSensitive` (true), `limit` (100) | ripgrep with 30 s timeout (pure-Go fallback). Returns `path:line: preview` (preview ≤500 chars). |
+| `edit` | `path`*, `oldString`*, `newString`*, `replaceAll` | Exact-match replace; errors on 0 or ambiguous (>1 without `replaceAll`) matches; atomic write preserving permissions. |
+| `write` | `path`*, `content`* | Creates parent dirs, atomic write, returns byte count. |
+| `patch` | `patchText`* | `*** Begin Patch` format: Add/Update(+`*** Move to:`)/Delete files with `@@` hunks. Everything is validated before anything is written. |
+| `delete` | `path`*, `recursive` | Refuses non-empty dirs without `recursive:true`; never deletes `/` or the workspace root. |
+
+With `allow_external_paths: false`, paths escaping the workspace (including via
+symlinks) are rejected; the default (`true`) allows absolute paths anywhere the
+`agent` user can reach inside the container.
+
+#### `shell` group
+
+| Tool | Parameters | Behaviour |
+|---|---|---|
+| `shell` | `command`*, `workdir`, `timeout` (ms, default 120000), `background` (false) | Foreground: runs `shell_bin -c`, whole process group killed on timeout; returns `exit_code`, `stdout_stderr`, `timed_out`, `duration_ms`, `log_path`. Inline output capped at `max_output_bytes` (50 KiB) with a truncation note; full output in `<log_dir>/<job_id>.log`. Background: returns `{job_id, pid, log_path, status:"running"}` immediately. |
+| `shell_output` | `job_id`*, `offset`, `limit` | Job `status` (`running`\|`exited`), `exit_code` when finished, paginated output. |
+| `shell_kill` | `job_id`*, `signal` (`TERM` default, or `KILL`) | Signals the job's process group. |
+
+Background jobs are terminated when the daemon shuts down.
+
+#### `code` group
+
+| Tool | Parameters | Behaviour |
+|---|---|---|
+| `code_run` | `language`* (`python`\|`node`\|`go`\|`rust`\|`bash`), `code`*, `workdir`, `timeout` (ms, default 60000) | Writes the snippet to an isolated temp dir, runs it (`python3`, `node`, `go run`, `rustc`+run, `bash`), cleans up, returns `stdout`, `stderr`, `exit_code`, `duration_ms`. Languages whose runtime isn't in `tools.code.runtimes` are rejected. |
+
+In the Docker image, Python 3.11, Node 18, Bash, and Go 1.25 are preinstalled.
+`rustc` is **not** preinstalled (install it as below); until then `code_run`
+with `language:"rust"` returns a clean “runtime not found” tool error.
+
+---
+
+## Web UI
+
+Open `http://127.0.0.1:8080/ui/` and log in with the API key.
+
+- **File manager (left):** directory tree, refresh, new file/folder, upload,
+  rename, delete, download.
+- **Editor (right-top):** monospace editor with a dirty indicator, `Ctrl+S` to
+  save, and inline preview for images/PDFs.
+- **Terminals (right-bottom, resizable):** real PTY bash sessions. `+` opens a
+  tab (up to `max_terminal_tabs`), double-click renames, `×` kills and closes.
+  Resizing the pane resizes the PTY. Tabs live on the server — switching tabs
+  or **refreshing the page keeps your shells and scrollback alive**.
+
+---
+
+## REST API (scripts and integrations)
+
+Base URL `/api/v1`; authenticate with the Bearer header or the session cookie.
+JSON request/response bodies throughout.
+
+| Area | Endpoints |
+|---|---|
+| Auth | `POST /auth/login` (public), `GET /auth/status` (public), `POST /auth/logout` |
+| Files | `GET /files?path=` · `GET /files/content?path=(…&download=1)` · `PUT /files/content?path=` · `POST /files/mkdir` · `POST /files/upload?path=` (multipart) · `POST /files/rename` · `DELETE /files?path=&recursive=true` |
+| Terminals | `GET /terminals` · `POST /terminals` (`title`, `cwd`) · `PATCH /terminals/{id}` (rename) · `DELETE /terminals/{id}` · `GET /terminals/{id}/ws` |
+
+Terminal WebSocket protocol: **binary frames** are raw terminal I/O in both
+directions; **text frames** are JSON control — client→server
+`{"type":"resize","cols":120,"rows":40}`, server→client `{"type":"exit","code":0}`.
+On connect the server replays recent scrollback (64 KiB ring buffer); closing
+the socket never kills the shell.
+
+---
+
+## Installing packages inside the container
+
+The daemon runs as the non-root `agent` user, with user-space toolchain paths
+preconfigured (`NPM_CONFIG_PREFIX`, `PIP_USER=1`, `UV_CACHE_DIR`, `GOPATH`,
+`CARGO_HOME` under `/home/agent`). Through the `shell` tool / terminal:
+
+```bash
+# OS packages — passwordless sudo is limited to apt-get/dpkg only
+sudo apt-get update && sudo apt-get install -y jq
+sudo apt-get install -y rustc cargo     # enables code_run "rust" afterwards
+
+# Python: the image has python3 + venv support but no system pip — use a venv
+python3 -m venv /workspace/.venv && /workspace/.venv/bin/pip install <package>
+# (or first: sudo apt-get install -y python3-pip — then `pip install --user` works)
+
+# Node (global prefix) and Go binaries
+npm install -g <package>
+go install <package>@latest
+```
+
+`sudo` anything else deliberately fails (`sudo: a password is required`).
+
+---
+
+## Security notes
+
+- **Keep the port on loopback** (as in the examples) or behind your own TLS
+  reverse proxy. The daemon speaks plain HTTP; anybody who can reach it with
+  the key fully controls the sandbox.
+- Treat `SANDBOX_API_KEY` as a root-equivalent secret for the container.
+  Generate it long and random; rotate by restarting with a new value (existing
+  browser sessions are invalidated).
+- Least privilege: disable tool groups you don't need
+  (`SANDBOX_TOOLS_SHELL_ENABLED=false`, `SANDBOX_TOOLS_CODE_ENABLED=false`, …)
+  and set `allow_external_paths: false` to confine file tools to the workspace.
+- Container hardening: the daemon runs as `agent` (UID 1000); the binary at
+  `/usr/local/bin/sandboxd` is root-owned (0755) so the agent can't overwrite
+  it; sudo is restricted to `apt-get`/`dpkg`.
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Daemon exits immediately, “no API keys” | Set `SANDBOX_API_KEY` (or `auth.api_keys` in YAML) — bearer mode fails fast without keys. |
+| `401` from `/mcp` or APIs | Header must be `Authorization: Bearer <key>` exactly; check for stray quotes/whitespace. For the UI, log out/in again to refresh the cookie. |
+| `404` on `/ui/` | The web UI is disabled — set `SANDBOX_TOOLS_WEB_UI_ENABLED=true` (default) and restart. |
+| MCP call fails after initialize | You must send `Mcp-Session-Id` (from the initialize response headers) on every following request, starting with `notifications/initialized`. |
+| `code_run`: “runtime not found” | That toolchain isn't installed/enabled. Check `tools.code.runtimes` and install it (see *Installing packages*). |
+| `shell`: truncated output | Inline output is capped (50 KiB default); the full log is at the returned `log_path` under `log_dir` (`/tmp/sandboxd-logs` in Docker — ephemeral unless you mount a volume there). |
+| Port already in use | Publish a different host port (`-p 127.0.0.1:18080:8080`) or stop the conflicting process. |
+| Windows curl JSON errors | PowerShell mangles inline JSON — save the payload to a file and pass `--data @file.json`. |
+| See what's happening | `docker logs sandboxd`; `curl http://127.0.0.1:8080/healthz` should return `ok`. |
+
+---
+
+## Development
+
+```bash
+make web          # cd web && npm ci && npm run build
+make build        # web + go build -o sandboxd ./cmd/sandboxd
+make test         # go test ./...
+make docker-build # docker build -f docker/Dockerfile -t sandboxd:latest .
+make docker-run   # run the image (see above; override SANDBOX_API_KEY!)
+```
+
+Frontend dev server: `cd web && npm run dev` (Vite proxies `/api` — including
+terminal WebSockets — to `http://localhost:8080`), then run the daemon on 8080
+and open the Vite URL under `/ui/`. `npm run check` typechecks the frontend.
+
+```text
+cmd/sandboxd/            entrypoint, HTTP router, graceful shutdown
+internal/config/         YAML + SANDBOX_* env config
+internal/auth/           Bearer authenticator, session cookie, RequireAuth
+internal/mcpserver/      MCP server + tool-group registry (/mcp)
+internal/tools/files/    read/glob/grep/edit/write/patch/delete + PathGuard
+internal/tools/shell/    shell/shell_output/shell_kill + job manager
+internal/tools/code/     code_run
+internal/terminal/       PTY session manager
+internal/webui/          REST API, terminal WS, embedded UI (dist/)
+web/                     Svelte 5 + Vite + TypeScript frontend
+docker/Dockerfile        multi-stage image (see above)
+config.example.yaml      annotated example configuration
+```
+
+## License
+
+Internal project — see repository history for provenance.
