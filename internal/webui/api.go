@@ -1,0 +1,91 @@
+// Package webui hosts the web-facing REST API and terminal websocket used by
+// the Svelte UI. The UI bundle itself is added in Phase 5; this package
+// compiles without a built frontend.
+package webui
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/coder/websocket"
+	"github.com/yourorg/sandboxd/internal/terminal"
+	"github.com/yourorg/sandboxd/internal/tools/files"
+)
+
+// Options configures the web UI API.
+type Options struct {
+	// Terminals is the PTY session manager. Required.
+	Terminals *terminal.Manager
+	// PathGuard resolves and constrains file-manager paths. Required.
+	PathGuard *files.PathGuard
+	// OriginPatterns enables additional cross-origin websocket clients. The
+	// request host is always allowed, which covers the same-origin Svelte UI.
+	OriginPatterns []string
+	// InsecureSkipVerify disables websocket origin checks. Leave false outside
+	// tests; it is exposed only for embedders that terminate their own auth.
+	InsecureSkipVerify bool
+}
+
+// API owns the web UI HTTP handlers.
+type API struct {
+	terminals     *terminal.Manager
+	guard         *files.PathGuard
+	acceptOptions websocket.AcceptOptions
+}
+
+// New validates dependencies and builds the API.
+func New(opts Options) (*API, error) {
+	if opts.Terminals == nil {
+		return nil, errors.New("webui: terminal manager is required")
+	}
+	if opts.PathGuard == nil {
+		return nil, errors.New("webui: path guard is required")
+	}
+	return &API{
+		terminals: opts.Terminals,
+		guard:     opts.PathGuard,
+		acceptOptions: websocket.AcceptOptions{
+			OriginPatterns:     opts.OriginPatterns,
+			InsecureSkipVerify: opts.InsecureSkipVerify,
+		},
+	}, nil
+}
+
+// Register mounts every web UI route on mux. protect must wrap handlers with
+// RequireAuth (or an equivalent); the API itself assumes all routes are
+// protected. When protect is nil the handlers are mounted bare, which is only
+// appropriate for tests.
+func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
+	if protect == nil {
+		protect = func(next http.Handler) http.Handler { return next }
+	}
+	mount := func(pattern string, handler http.HandlerFunc) {
+		mux.Handle(pattern, protect(handler))
+	}
+
+	mount("GET /api/v1/terminals", a.handleTerminalList)
+	mount("POST /api/v1/terminals", a.handleTerminalCreate)
+	mount("PATCH /api/v1/terminals/{id}", a.handleTerminalRename)
+	mount("DELETE /api/v1/terminals/{id}", a.handleTerminalDelete)
+	mount("GET /api/v1/terminals/{id}/ws", a.handleTerminalWS)
+
+	mount("GET /api/v1/files", a.handleFileList)
+	mount("GET /api/v1/files/content", a.handleFileRead)
+	mount("PUT /api/v1/files/content", a.handleFileWrite)
+	mount("POST /api/v1/files/mkdir", a.handleFileMkdir)
+	mount("POST /api/v1/files/upload", a.handleFileUpload)
+	mount("POST /api/v1/files/rename", a.handleFileRename)
+	mount("DELETE /api/v1/files", a.handleFileDelete)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]any{"error": message})
+}

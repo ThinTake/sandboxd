@@ -18,9 +18,11 @@ import (
 	"github.com/yourorg/sandboxd/internal/auth"
 	"github.com/yourorg/sandboxd/internal/config"
 	"github.com/yourorg/sandboxd/internal/mcpserver"
+	"github.com/yourorg/sandboxd/internal/terminal"
 	"github.com/yourorg/sandboxd/internal/tools/code"
 	"github.com/yourorg/sandboxd/internal/tools/files"
 	"github.com/yourorg/sandboxd/internal/tools/shell"
+	"github.com/yourorg/sandboxd/internal/webui"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -92,10 +94,16 @@ func run() error {
 	return nil
 }
 
-// shutdownServices stops the MCP tool groups.
+// shutdownServices stops terminal sessions first (so their shells die before
+// the process exits) and then the MCP tool groups.
 func shutdownServices(ctx context.Context, router *routerState) {
 	if router == nil {
 		return
+	}
+	if router.terminals != nil {
+		if err := router.terminals.Shutdown(ctx); err != nil {
+			slog.Error("shut down terminal sessions", "error", err)
+		}
 	}
 	if router.mcp != nil {
 		if err := router.mcp.Shutdown(ctx); err != nil {
@@ -146,8 +154,9 @@ func configuredToolGroups(cfg *config.Config) []mcpserver.GroupSpec {
 // routerState bundles the HTTP handler with the services that need graceful
 // shutdown.
 type routerState struct {
-	handler http.Handler
-	mcp     *mcpserver.Server
+	handler   http.Handler
+	mcp       *mcpserver.Server
+	terminals *terminal.Manager
 }
 
 // newRouter builds the HTTP surface used by the existing tests.
@@ -169,8 +178,9 @@ func newRouterWithGroups(cfg *config.Config, groups []mcpserver.GroupSpec) (http
 	return router.handler, router.mcp, nil
 }
 
-// newRouterWithState builds the HTTP router and MCP server. The MCP endpoint
-// is wrapped in the same authenticator as the protected auth routes.
+// newRouterWithState builds the HTTP router, MCP server, and (when the web UI
+// is enabled) the terminal manager. The MCP endpoint and every web UI API route
+// except login/status are wrapped in the same authenticator.
 func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*routerState, error) {
 	if cfg == nil {
 		return nil, errors.New("config is required")
@@ -210,6 +220,30 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*rout
 	mux.Handle(mcpserver.Endpoint, auth.RequireAuth(authenticator, mcpServer.Handler()))
 
 	state := &routerState{handler: mux, mcp: mcpServer}
+
+	// Phase 4: terminal REST/WS and file-manager REST are mounted only when
+	// tools.web_ui.enabled is true. With the flag off these paths are absent
+	// and therefore 404.
+	if cfg.Tools.WebUI.Enabled {
+		terminals := terminal.NewManager(terminal.Options{
+			ShellBin:           cfg.Tools.Shell.ShellBin,
+			WorkspaceDir:       cfg.Server.WorkspaceDir,
+			AllowExternalPaths: cfg.Tools.Files.AllowExternalPaths,
+			MaxTabs:            cfg.Tools.WebUI.MaxTerminalTabs,
+		})
+		api, err := webui.New(webui.Options{
+			Terminals: terminals,
+			PathGuard: files.NewPathGuard(cfg.Server.WorkspaceDir, cfg.Tools.Files.AllowExternalPaths),
+		})
+		if err != nil {
+			_ = mcpServer.Shutdown(context.Background())
+			return nil, err
+		}
+		api.Register(mux, func(next http.Handler) http.Handler {
+			return auth.RequireAuth(authenticator, next)
+		})
+		state.terminals = terminals
+	}
 
 	return state, nil
 }

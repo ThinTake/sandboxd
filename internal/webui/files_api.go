@@ -1,0 +1,557 @@
+package webui
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	maxInlineFileBytes = 10 << 20 // 10 MiB returned inline as text
+	maxWriteBytes      = 32 << 20 // 32 MiB PUT body
+	maxUploadBytes     = 64 << 20 // 64 MiB multipart body
+	binaryProbeBytes   = 8192
+)
+
+type fileEntry struct {
+	Name        string    `json:"name"`
+	Path        string    `json:"path"`
+	IsDir       bool      `json:"is_dir"`
+	IsSymlink   bool      `json:"is_symlink"`
+	Size        int64     `json:"size"`
+	ModTime     time.Time `json:"mod_time"`
+	Permissions string    `json:"permissions"`
+}
+
+type fileContentResponse struct {
+	Path        string    `json:"path"`
+	Size        int64     `json:"size"`
+	ModTime     time.Time `json:"mod_time"`
+	Permissions string    `json:"permissions"`
+	Binary      bool      `json:"binary"`
+	Content     string    `json:"content"`
+}
+
+func (a *API) handleFileList(w http.ResponseWriter, r *http.Request) {
+	resolved, err := a.resolveQueryPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	if !info.IsDir() {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%q is not a directory", resolved))
+		return
+	}
+
+	dirEntries, err := os.ReadDir(resolved)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+
+	entries := make([]fileEntry, 0, len(dirEntries))
+	for _, entry := range dirEntries {
+		info, err := entry.Info()
+		if err != nil {
+			continue // raced with a delete; skip the vanished entry
+		}
+		entries = append(entries, fileEntry{
+			Name:        entry.Name(),
+			Path:        filepath.Join(resolved, entry.Name()),
+			IsDir:       entry.IsDir(),
+			IsSymlink:   entry.Type()&os.ModeSymlink != 0,
+			Size:        info.Size(),
+			ModTime:     info.ModTime().UTC(),
+			Permissions: info.Mode().String(),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": resolved, "entries": entries})
+}
+
+func (a *API) handleFileRead(w http.ResponseWriter, r *http.Request) {
+	resolved, err := a.resolveQueryPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	if info.IsDir() {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%q is a directory", resolved))
+		return
+	}
+
+	if truthy(r.URL.Query().Get("download")) {
+		file, err := os.Open(resolved)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		defer file.Close()
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(resolved)))
+		http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+		return
+	}
+
+	if info.Size() > maxInlineFileBytes {
+		writeError(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("file is %d bytes; inline limit is %d bytes (use ?download=1)", info.Size(), maxInlineFileBytes))
+		return
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+
+	response := fileContentResponse{
+		Path:        resolved,
+		Size:        info.Size(),
+		ModTime:     info.ModTime().UTC(),
+		Permissions: info.Mode().String(),
+		Binary:      isBinary(data),
+	}
+	if !response.Binary {
+		response.Content = string(data)
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (a *API) handleFileWrite(w http.ResponseWriter, r *http.Request) {
+	resolved, err := a.resolveQueryPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	info, statErr := os.Stat(resolved)
+	if statErr == nil && info.IsDir() {
+		writeError(w, http.StatusConflict, fmt.Sprintf("%q is a directory", resolved))
+		return
+	}
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		writeFileError(w, statErr)
+		return
+	}
+
+	force := truthy(r.URL.Query().Get("force"))
+	if statErr == nil && !force && info.Size() > 0 && existingFileIsBinary(resolved) {
+		writeError(w, http.StatusConflict,
+			"refusing to overwrite a binary file with text; pass ?force=1 to replace it")
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxWriteBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read body: "+err.Error())
+		return
+	}
+	if len(body) > maxWriteBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+
+	data, err := decodeWriteBody(r.Header.Get("Content-Type"), body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if parent := filepath.Dir(resolved); parent != resolved {
+		if parentInfo, err := os.Stat(parent); err != nil {
+			writeFileError(w, err)
+			return
+		} else if !parentInfo.IsDir() {
+			writeError(w, http.StatusBadRequest, "parent path is not a directory")
+			return
+		}
+	}
+
+	perm := os.FileMode(0o644)
+	if statErr == nil {
+		perm = info.Mode().Perm()
+	}
+	if err := os.WriteFile(resolved, data, perm); err != nil {
+		writeFileError(w, err)
+		return
+	}
+	writeFileMetadata(w, http.StatusOK, resolved)
+}
+
+func (a *API) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		writeError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	resolved, err := a.guard.Resolve(req.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := os.Stat(resolved); err == nil {
+		writeError(w, http.StatusConflict, fmt.Sprintf("%q already exists", resolved))
+		return
+	} else if !errors.Is(err, os.ErrNotExist) {
+		writeFileError(w, err)
+		return
+	}
+	if parent := filepath.Dir(resolved); parent != resolved {
+		info, err := os.Stat(parent)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		if !info.IsDir() {
+			writeError(w, http.StatusBadRequest, "parent path is not a directory")
+			return
+		}
+	}
+	if err := os.Mkdir(resolved, 0o755); err != nil {
+		writeFileError(w, err)
+		return
+	}
+	writeFileMetadata(w, http.StatusCreated, resolved)
+}
+
+func (a *API) handleFileUpload(w http.ResponseWriter, r *http.Request) {
+	dir, err := a.resolveQueryPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	if !info.IsDir() {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%q is not a directory", dir))
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	reader, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "multipart upload required: "+err.Error())
+		return
+	}
+
+	saved := make([]fileEntry, 0, 1)
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			writeBodyReadError(w, err)
+			return
+		}
+		if part.FileName() == "" {
+			_ = part.Close()
+			continue
+		}
+
+		name := sanitizeUploadName(part.FileName())
+		if name == "" {
+			_ = part.Close()
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid upload filename %q", part.FileName()))
+			return
+		}
+		destination, err := a.guard.Resolve(filepath.Join(dir, name))
+		if err != nil {
+			_ = part.Close()
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if existing, err := os.Stat(destination); err == nil && existing.IsDir() {
+			_ = part.Close()
+			writeError(w, http.StatusConflict, fmt.Sprintf("%q is a directory", destination))
+			return
+		}
+
+		file, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			_ = part.Close()
+			writeFileError(w, err)
+			return
+		}
+		written, copyErr := io.Copy(file, io.LimitReader(part, maxUploadBytes+1))
+		closeErr := file.Close()
+		_ = part.Close()
+		if copyErr != nil {
+			writeBodyReadError(w, copyErr)
+			return
+		}
+		if closeErr != nil {
+			writeFileError(w, closeErr)
+			return
+		}
+		if written > maxUploadBytes {
+			_ = os.Remove(destination)
+			writeError(w, http.StatusRequestEntityTooLarge, "uploaded file too large")
+			return
+		}
+		stat, err := os.Stat(destination)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		saved = append(saved, fileEntry{
+			Name:        name,
+			Path:        destination,
+			Size:        stat.Size(),
+			ModTime:     stat.ModTime().UTC(),
+			Permissions: stat.Mode().String(),
+		})
+	}
+
+	if len(saved) == 0 {
+		writeError(w, http.StatusBadRequest, "no files in upload")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"path": dir, "files": saved})
+}
+
+func (a *API) handleFileRename(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.From) == "" || strings.TrimSpace(req.To) == "" {
+		writeError(w, http.StatusBadRequest, "from and to are required")
+		return
+	}
+
+	from, err := a.guard.Resolve(req.From)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	to, err := a.guard.Resolve(req.To)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if from == to {
+		writeFileMetadata(w, http.StatusOK, from)
+		return
+	}
+
+	if _, err := os.Lstat(from); err != nil {
+		writeFileError(w, err)
+		return
+	}
+	if _, err := os.Lstat(to); err == nil {
+		writeError(w, http.StatusConflict, fmt.Sprintf("%q already exists", to))
+		return
+	} else if !errors.Is(err, os.ErrNotExist) {
+		writeFileError(w, err)
+		return
+	}
+	if rel, err := filepath.Rel(from, to); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		writeError(w, http.StatusBadRequest, "cannot move a directory into itself")
+		return
+	}
+	if parent := filepath.Dir(to); parent != to {
+		info, err := os.Stat(parent)
+		if err != nil {
+			writeFileError(w, err)
+			return
+		}
+		if !info.IsDir() {
+			writeError(w, http.StatusBadRequest, "destination parent is not a directory")
+			return
+		}
+	}
+	if err := os.Rename(from, to); err != nil {
+		writeFileError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"from": from, "to": to})
+}
+
+func (a *API) handleFileDelete(w http.ResponseWriter, r *http.Request) {
+	resolved, err := a.resolveQueryPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if resolved == a.guard.Workspace() || filepath.Dir(resolved) == resolved {
+		writeError(w, http.StatusConflict, "refusing to delete the workspace or filesystem root")
+		return
+	}
+
+	info, err := os.Lstat(resolved)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	recursive := truthy(r.URL.Query().Get("recursive"))
+	if info.IsDir() {
+		if !recursive {
+			writeError(w, http.StatusConflict, "directory delete requires ?recursive=true")
+			return
+		}
+		if err := os.RemoveAll(resolved); err != nil {
+			writeFileError(w, err)
+			return
+		}
+	} else if err := os.Remove(resolved); err != nil {
+		writeFileError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": resolved, "deleted": true})
+}
+
+func (a *API) resolveQueryPath(r *http.Request) (string, error) {
+	value := r.URL.Query().Get("path")
+	if strings.TrimSpace(value) == "" {
+		value = "."
+	}
+	return a.guard.Resolve(value)
+}
+
+func writeFileMetadata(w http.ResponseWriter, status int, path string) {
+	info, err := os.Stat(path)
+	if err != nil {
+		writeFileError(w, err)
+		return
+	}
+	writeJSON(w, status, map[string]any{
+		"path":        path,
+		"size":        info.Size(),
+		"is_dir":      info.IsDir(),
+		"mod_time":    info.ModTime().UTC(),
+		"permissions": info.Mode().String(),
+	})
+}
+
+func writeBodyReadError(w http.ResponseWriter, err error) {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	writeError(w, http.StatusBadRequest, "read request body: "+err.Error())
+}
+
+func writeFileError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, os.ErrPermission):
+		writeError(w, http.StatusForbidden, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+// decodeWriteBody accepts a raw body or {"content":"...","encoding":"base64"}.
+// The JSON form makes it possible to save arbitrary bytes safely from the UI.
+func decodeWriteBody(contentType string, body []byte) ([]byte, error) {
+	if !strings.Contains(strings.ToLower(contentType), "application/json") {
+		return body, nil
+	}
+	var payload struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("invalid JSON body: %w", err)
+	}
+	if strings.EqualFold(payload.Encoding, "base64") {
+		data, err := base64.StdEncoding.DecodeString(payload.Content)
+		if err != nil {
+			return nil, fmt.Errorf("invalid base64 content: %w", err)
+		}
+		return data, nil
+	}
+	return []byte(payload.Content), nil
+}
+
+func sanitizeUploadName(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = strings.TrimSpace(name)
+	if slash := strings.LastIndex(name, "/"); slash >= 0 {
+		name = name[slash+1:]
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, 0) {
+		return ""
+	}
+	return name
+}
+
+func isBinary(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	probe := data
+	if len(probe) > binaryProbeBytes {
+		probe = probe[:binaryProbeBytes]
+	}
+	if bytes.IndexByte(probe, 0) >= 0 {
+		return true
+	}
+	return !utf8.Valid(data)
+}
+
+func existingFileIsBinary(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+
+	probe := make([]byte, binaryProbeBytes)
+	n, err := io.ReadFull(file, probe)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+	// For a whole-file probe, run the full UTF-8 check. For a truncated probe,
+	// rely on NUL bytes only: cutting at 8 KiB can split a multi-byte rune and
+	// falsely mark a large text file as binary.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return isBinary(probe[:n])
+	}
+	return bytes.IndexByte(probe[:n], 0) >= 0
+}
+
+func truthy(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
