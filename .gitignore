@@ -5,3 +5,5 @@ web/node_modules/
 web/*.local
 web/dist-ssr/
 *.log
+# Local secrets for docker compose (SANDBOX_API_KEY etc.)
+.env

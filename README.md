@@ -41,6 +41,16 @@ docker run --rm -it --name sandboxd \
 On Windows (PowerShell) the same `docker run` works; for a host-folder workspace
 use `-v C:\path\to\workspace:/workspace` instead of the named volume.
 
+Or with Docker Compose ([`docker-compose.yml`](docker-compose.yml) — builds the
+image, publishes loopback `8080` (override with `SANDBOX_PORT`), persists the
+workspace in a named volume, and health-checks `/healthz`):
+
+```bash
+SANDBOX_API_KEY='replace-with-a-long-random-secret' docker compose up --build -d
+docker compose ps        # wait for "(healthy)"
+docker compose down      # stop (the workspace volume is kept)
+```
+
 Then:
 
 ```bash

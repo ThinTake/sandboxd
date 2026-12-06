@@ -1,0 +1,32 @@
+# sandboxd — one-command run:  docker compose up --build -d
+#
+# Set a real secret before real use, e.g.:
+#   SANDBOX_API_KEY=$(openssl rand -hex 32) docker compose up --build -d
+# (Compose also reads a local .env file next to this file — .env is gitignored.)
+# The default below is a clearly-marked development placeholder.
+
+services:
+  sandboxd:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: sandboxd:latest
+    container_name: sandboxd
+    restart: unless-stopped
+    ports:
+      # Loopback-only by default: reach the UI/MCP from this host only.
+      - "127.0.0.1:${SANDBOX_PORT:-8080}:8080"
+    environment:
+      SANDBOX_API_KEY: "${SANDBOX_API_KEY:-dev-change-me-change-before-real-use}"
+    volumes:
+      # Workspace persists across `docker compose down` (named volume).
+      - sandboxd-workspace:/workspace
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  sandboxd-workspace:
