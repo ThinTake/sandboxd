@@ -7,8 +7,9 @@ execution over MCP (Model Context Protocol) — paired with an embedded web UI
 
 - **For agents:** MCP Streamable HTTP endpoint at `/mcp` with `files`, `shell`,
   and `code` tool groups that can be enabled/disabled independently.
-- **For humans:** a Svelte 5 web UI at `/ui/` with a file manager, text/image/PDF
-  editor, and persistent multi-tab terminals (real PTYs).
+- **For humans:** a Svelte 5 web UI at `/ui/` with a file manager, a multi-tab
+  Monaco editor (inline image/SVG/PDF/video previews, binary-info panel), and
+  persistent multi-tab terminals (real PTYs).
 - **Auth (v1):** shared Bearer API key for MCP and the web UI (session cookie for
   the browser). The daemon refuses to start in bearer mode with no keys configured.
 
@@ -246,8 +247,13 @@ Open `http://127.0.0.1:8080/ui/` and log in with the API key.
 
 - **File manager (left):** directory tree, refresh, new file/folder, upload,
   rename, delete, download.
-- **Editor (right-top):** monospace editor with a dirty indicator, `Ctrl+S` to
-  save, and inline preview for images/PDFs.
+- **Editor (right-top):** Monaco editor with syntax highlighting and a dirty
+  dot per tab, `Ctrl+S` (or the Save button) to save. Multiple files stay open
+  as tabs — clicking a file adds a tab or reactivates the existing one with
+  its unsaved edits intact; `×` closes a tab (asking first when it has unsaved
+  changes). Images (including SVG), PDFs, and videos preview inline; other
+  binary files show an info panel (path, size, modified time, permissions,
+  type) without downloading the file — use Download to fetch it.
 - **Terminals (right-bottom, resizable):** real PTY bash sessions. `+` opens a
   tab (up to `max_terminal_tabs`), double-click renames, `×` kills and closes.
   Resizing the pane resizes the PTY. Tabs live on the server — switching tabs
