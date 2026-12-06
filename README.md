@@ -245,9 +245,10 @@ Background jobs are terminated when the daemon shuts down.
 |---|---|---|
 | `code_run` | `language`* (`python`\|`node`\|`go`\|`rust`\|`bash`), `code`*, `workdir`, `timeout` (ms, default 60000) | Writes the snippet to an isolated temp dir, runs it (`python3`, `node`, `go run`, `rustc`+run, `bash`), cleans up, returns `stdout`, `stderr`, `exit_code`, `duration_ms`. Languages whose runtime isn't in `tools.code.runtimes` are rejected. |
 
-In the Docker image, Python 3.11, Node 18, Bash, and Go 1.25 are preinstalled.
-`rustc` is **not** preinstalled (install it as below); until then `code_run`
-with `language:"rust"` returns a clean “runtime not found” tool error.
+In the Docker image, all five runtimes are preinstalled: Python 3.11
+(+ pip/uv), Node 22 (+ npm/npx/corepack), Go 1.25, Rust (rustc/cargo), and Bash —
+plus common CLI tools (`git`, `ripgrep`, `jq`, `vim`, `htop`, `sqlite3`, `tree`,
+`make`/gcc via `build-essential`, and more; see the Dockerfile for the full list).
 
 ---
 
@@ -312,19 +313,21 @@ the socket never kills the shell.
 ## Installing packages inside the container
 
 The daemon runs as the non-root `agent` user, with user-space toolchain paths
-preconfigured (`NPM_CONFIG_PREFIX`, `PIP_USER=1`, `UV_CACHE_DIR`, `GOPATH`,
-`CARGO_HOME` under `/home/agent`). Through the `shell` tool / terminal:
+preconfigured (`NPM_CONFIG_PREFIX`, `PIP_USER=1`, `PIP_BREAK_SYSTEM_PACKAGES=1`,
+`UV_CACHE_DIR`, `GOPATH`, `CARGO_HOME` under `/home/agent`; `RUSTUP_HOME` points
+at the preinstalled Rust toolchain). Through the `shell` tool / terminal:
 
 ```bash
 # OS packages — passwordless sudo is limited to apt-get/apt/dpkg only
-sudo apt-get update && sudo apt-get install -y jq
+sudo apt-get update && sudo apt-get install -y nano
 # (`sudo apt install nano` works too; plain `apt install` without sudo fails
 # with a dpkg lock permission error by design — the daemon runs as `agent`.)
-sudo apt-get install -y rustc cargo     # enables code_run "rust" afterwards
 
-# Python: the image has python3 + venv support but no system pip — use a venv
+# Python: pip installs to the user site out of the box in this image
+# (PIP_USER=1, PIP_BREAK_SYSTEM_PACKAGES=1); venvs still recommended for isolation
+pip install <package>
 python3 -m venv /workspace/.venv && /workspace/.venv/bin/pip install <package>
-# (or first: sudo apt-get install -y python3-pip — then `pip install --user` works)
+uv pip install --system <package>        # or uv for fast project management
 
 # Node (global prefix) and Go binaries
 npm install -g <package>
