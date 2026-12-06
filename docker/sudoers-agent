@@ -1,1 +1,1 @@
-agent ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/dpkg
+agent ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/apt, /usr/bin/dpkg

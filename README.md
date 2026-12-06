@@ -281,8 +281,10 @@ preconfigured (`NPM_CONFIG_PREFIX`, `PIP_USER=1`, `UV_CACHE_DIR`, `GOPATH`,
 `CARGO_HOME` under `/home/agent`). Through the `shell` tool / terminal:
 
 ```bash
-# OS packages — passwordless sudo is limited to apt-get/dpkg only
+# OS packages — passwordless sudo is limited to apt-get/apt/dpkg only
 sudo apt-get update && sudo apt-get install -y jq
+# (`sudo apt install nano` works too; plain `apt install` without sudo fails
+# with a dpkg lock permission error by design — the daemon runs as `agent`.)
 sudo apt-get install -y rustc cargo     # enables code_run "rust" afterwards
 
 # Python: the image has python3 + venv support but no system pip — use a venv
@@ -311,7 +313,7 @@ go install <package>@latest
   and set `allow_external_paths: false` to confine file tools to the workspace.
 - Container hardening: the daemon runs as `agent` (UID 1000); the binary at
   `/usr/local/bin/sandboxd` is root-owned (0755) so the agent can't overwrite
-  it; sudo is restricted to `apt-get`/`dpkg`.
+  it; sudo is restricted to `apt-get`/`apt`/`dpkg`.
 
 ---
 
