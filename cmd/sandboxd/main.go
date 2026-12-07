@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yourorg/sandboxd/internal/activity"
 	"github.com/yourorg/sandboxd/internal/auth"
 	"github.com/yourorg/sandboxd/internal/config"
 	"github.com/yourorg/sandboxd/internal/mcpserver"
@@ -157,6 +158,9 @@ type routerState struct {
 	handler   http.Handler
 	mcp       *mcpserver.Server
 	terminals *terminal.Manager
+	// activity is the shared in-memory MCP activity feed (middleware writes,
+	// web UI API reads). Kept on the state so tests can assert on it.
+	activity *activity.Store
 }
 
 // newRouter builds the HTTP surface used by the existing tests.
@@ -219,9 +223,14 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*rout
 	}
 	// /mcp additionally accepts the API key as ?api_key= for MCP clients that
 	// cannot set an Authorization header; every other route keeps RequireAuth.
-	mux.Handle(mcpserver.Endpoint, auth.RequireAuthWithQueryKey(authenticator, mcpServer.Handler(), "api_key"))
+	// The activity middleware sits INSIDE the auth wrapper so unauthenticated
+	// requests never create activity events; the same store backs the web UI
+	// Monitor API (and recording continues harmlessly in memory when the web
+	// UI is disabled).
+	activityStore := activity.NewStore()
+	mux.Handle(mcpserver.Endpoint, auth.RequireAuthWithQueryKey(authenticator, activity.Middleware(activityStore, mcpServer.Handler()), "api_key"))
 
-	state := &routerState{handler: mux, mcp: mcpServer}
+	state := &routerState{handler: mux, mcp: mcpServer, activity: activityStore}
 
 	// Phase 4: terminal REST/WS and file-manager REST are mounted only when
 	// tools.web_ui.enabled is true. With the flag off these paths are absent
@@ -237,6 +246,7 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*rout
 			Terminals:      terminals,
 			PathGuard:      files.NewPathGuard(cfg.Server.WorkspaceDir, cfg.Tools.Files.AllowExternalPaths),
 			MaxUploadBytes: cfg.Tools.WebUI.MaxUploadBytes,
+			Activity:       activityStore,
 		})
 		if err != nil {
 			_ = mcpServer.Shutdown(context.Background())

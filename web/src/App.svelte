@@ -1,5 +1,6 @@
 <script lang="ts">
   import AuthGate from './components/AuthGate.svelte';
+  import ActivityPanel from './components/ActivityPanel.svelte';
   import FileManager from './components/FileManager.svelte';
   import FileEditor from './components/FileEditor.svelte';
   import TerminalTabs from './components/TerminalTabs.svelte';
@@ -20,6 +21,9 @@
   let deleteNonce = 0;
   let terminalHeight = $state(320);
   let dragging = $state(false);
+  // Monitor drawer (MCP activity feed). The panel polls only while mounted,
+  // so closing it stops all activity traffic.
+  let monitorOpen = $state(false);
   // Reveal request from a terminal file-path click: the nonce makes
   // re-clicking the same file re-trigger the line jump in FileEditor.
   let revealRequest = $state<{ path: string; line?: number; nonce: number } | null>(null);
@@ -99,8 +103,20 @@
   <div class="shell">
     <header class="topbar">
       <span class="brand">sandboxd</span>
-      <button type="button" onclick={() => void signOut()}>Sign out</button>
+      <span class="top-actions">
+        <button
+          type="button"
+          aria-pressed={monitorOpen}
+          onclick={() => (monitorOpen = !monitorOpen)}
+        >
+          Monitor
+        </button>
+        <button type="button" onclick={() => void signOut()}>Sign out</button>
+      </span>
     </header>
+    {#if monitorOpen}
+      <ActivityPanel onClose={() => (monitorOpen = false)} />
+    {/if}
     <div class="main">
       <aside class="left">
         <FileManager {selectedPath} {onSelect} {onFileRenamed} {onFileDeleted} />
@@ -155,6 +171,11 @@
   }
   .brand {
     font-weight: 700;
+  }
+  .top-actions {
+    display: flex;
+    gap: 0.4rem;
+    margin-left: auto;
   }
   .main {
     display: flex;

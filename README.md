@@ -189,6 +189,13 @@ require the Bearer header or session cookie. Query strings are often captured in
 server logs, proxy logs, and browser history, so prefer the header where
 possible and treat such URLs as secrets.
 
+The daemon also keeps a short in-memory feed of MCP activity (client
+connections and tool calls with started/completed/failed status, durations,
+and truncated argument/result summaries — never full payloads). It holds
+only the last ~500 events, is cleared on restart or via the Monitor panel's
+Clear button, and covers MCP traffic only: REST/web UI actions are not
+recorded. See **Monitor** under [Web UI](#web-ui) below.
+
 ### Try it with curl
 
 ```bash
@@ -305,6 +312,15 @@ Open `http://127.0.0.1:8080/ui/` and log in with the API key.
   never navigates. Explicit OSC 8 hyperlinks emitted by programs are
   supported the same way. A file path wrapped across terminal lines may not
   be detected as a single link.
+- **Monitor (header button):** a right-side drawer showing live MCP agent
+  activity — client connections and tool calls as they start and finish,
+  with status badges, client labels, durations, and expandable
+  truncated argument/result/error summaries (summaries only, never full
+  file contents or code payloads). It polls `GET /api/v1/activity` while
+  open and can be cleared with its **Clear** button
+  (`DELETE /api/v1/activity`). The feed is in-memory only (last ~500
+  events; gone on restart) and includes MCP traffic only, not REST/UI
+  actions.
 
 ---
 
@@ -318,6 +334,7 @@ JSON request/response bodies throughout.
 | Auth | `POST /auth/login` (public), `GET /auth/status` (public), `POST /auth/logout` |
 | Files | `GET /files?path=` · `GET /files/content?path=(…&download=1)` · `PUT /files/content?path=` · `POST /files/mkdir` · `POST /files/upload?path=` (multipart) · `POST /files/rename` · `DELETE /files?path=&recursive=true` |
 | Terminals | `GET /terminals` · `POST /terminals` (`title`, `cwd`) · `PATCH /terminals/{id}` (rename) · `DELETE /terminals/{id}` · `GET /terminals/{id}/ws` |
+| Activity (Monitor) | `GET /activity?since=<seq>&limit=<n>` → `{events, latest_seq}` · `DELETE /activity` (clear) |
 
 `PUT /files/content` creates any missing parent directories recursively
 (so `PUT /files/content?path=mdir/sub/file.txt` works in one call; if a

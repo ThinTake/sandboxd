@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/coder/websocket"
+	"github.com/yourorg/sandboxd/internal/activity"
 	"github.com/yourorg/sandboxd/internal/terminal"
 	"github.com/yourorg/sandboxd/internal/tools/files"
 )
@@ -27,6 +28,11 @@ type Options struct {
 	// InsecureSkipVerify disables websocket origin checks. Leave false outside
 	// tests; it is exposed only for embedders that terminate their own auth.
 	InsecureSkipVerify bool
+	// Activity is the shared MCP activity feed backing
+	// GET/DELETE /api/v1/activity. It may be nil: the activity endpoints
+	// then answer 503 while every other route keeps working (existing
+	// embedders/tests that never adopted the feed are unaffected).
+	Activity *activity.Store
 }
 
 // API owns the web UI HTTP handlers.
@@ -34,6 +40,7 @@ type API struct {
 	terminals      *terminal.Manager
 	guard          *files.PathGuard
 	maxUploadBytes int64
+	activity       *activity.Store
 	acceptOptions  websocket.AcceptOptions
 }
 
@@ -49,6 +56,7 @@ func New(opts Options) (*API, error) {
 		terminals:      opts.Terminals,
 		guard:          opts.PathGuard,
 		maxUploadBytes: opts.MaxUploadBytes,
+		activity:       opts.Activity,
 		acceptOptions: websocket.AcceptOptions{
 			OriginPatterns:     opts.OriginPatterns,
 			InsecureSkipVerify: opts.InsecureSkipVerify,
@@ -82,6 +90,9 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 	mount("POST /api/v1/files/rename", a.handleFileRename)
 	mount("POST /api/v1/files/copy", a.handleFileCopy)
 	mount("DELETE /api/v1/files", a.handleFileDelete)
+
+	mount("GET /api/v1/activity", a.handleActivityList)
+	mount("DELETE /api/v1/activity", a.handleActivityClear)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -259,6 +259,38 @@ export function terminalWsUrl(id: string): string {
   return `${proto}//${window.location.host}/api/v1/terminals/${encodeURIComponent(id)}/ws`;
 }
 
+// --- Activity (MCP monitor) -----------------------------------------------
+
+/** One event from GET /api/v1/activity (see internal/activity). */
+export interface ActivityEvent {
+  seq: number;
+  id: string;
+  time: string;
+  kind: 'tool.started' | 'tool.completed' | 'tool.failed' | 'client.connected' | string;
+  tool: string;
+  client: string;
+  args_summary: string;
+  status: 'running' | 'succeeded' | 'failed' | '' | string;
+  duration_ms: number;
+  error: string;
+  result_summary: string;
+}
+
+export interface ActivityList {
+  events: ActivityEvent[];
+  latest_seq: number;
+}
+
+/** GET /api/v1/activity?since=<seq>&limit=<n> — events after `since`, chronological. */
+export function getActivity(since = 0, limit = 200): Promise<ActivityList> {
+  return request<ActivityList>(`/api/v1/activity?since=${since}&limit=${limit}`);
+}
+
+/** DELETE /api/v1/activity — clears the in-memory activity feed. */
+export function clearActivity(): Promise<{ cleared: boolean }> {
+  return request<{ cleared: boolean }>('/api/v1/activity', { method: 'DELETE' });
+}
+
 /** Join a directory path (OS-style, as returned by the API) with a name. */
 export function joinPath(dir: string, name: string): string {
   if (dir.endsWith('/') || dir.endsWith('\\')) return dir + name;
