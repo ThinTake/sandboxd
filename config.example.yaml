@@ -16,6 +16,9 @@ tools:
     shell_bin: "/bin/bash"
     default_timeout_ms: 120000     # 2 minutes
     max_output_bytes: 51200        # 50 KiB inline cap; full output saved to log_dir
+    extra_path_dirs: []            # Dirs prepended to PATH for agent commands (the agent shell is `bash -c` and never reads .bashrc).
+                                   # Also settable live in the web UI (Settings → Agent shell PATH), which persists to ~/.sandboxd/agent-path.json and wins at startup.
+                                   # SANDBOX_TOOLS_SHELL_EXTRA_PATH_DIRS (comma-separated)
   code:
     enabled: true                  # SANDBOX_TOOLS_CODE_ENABLED
     default_timeout_ms: 60000

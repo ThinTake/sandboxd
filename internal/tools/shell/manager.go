@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yourorg/sandboxd/internal/agentenv"
 )
 
 // treeSignal identifies the portable signal requested for a process tree.
@@ -78,19 +80,31 @@ func (j *Job) wait(timer *time.Timer) {
 
 // Manager owns the background jobs of a shell group and their log files.
 type Manager struct {
-	logDir  string
-	counter atomic.Uint64
+	logDir    string
+	pathStore *agentenv.Store
+	counter   atomic.Uint64
 
 	mu   sync.Mutex
 	jobs map[string]*Job
 }
 
-// NewManager returns a job manager writing logs below logDir.
-func NewManager(logDir string) *Manager {
+// NewManager returns a job manager writing logs below logDir. pathStore
+// may be nil (commands then inherit the daemon's PATH unchanged).
+func NewManager(logDir string, pathStore *agentenv.Store) *Manager {
 	return &Manager{
-		logDir: logDir,
-		jobs:   make(map[string]*Job),
+		logDir:    logDir,
+		pathStore: pathStore,
+		jobs:      make(map[string]*Job),
 	}
+}
+
+// environ returns the environment for a spawned shell, or nil (inherit)
+// when no path store is configured.
+func (m *Manager) environ() []string {
+	if m.pathStore == nil {
+		return nil
+	}
+	return m.pathStore.Environ(os.Environ())
 }
 
 func (m *Manager) newJobID() string {
@@ -120,6 +134,7 @@ func (m *Manager) Start(shellBin, command, workdir string, timeout time.Duration
 
 	cmd := exec.Command(shellBin, "-c", command)
 	cmd.Dir = workdir
+	cmd.Env = m.environ()
 	configureProcessGroup(cmd)
 	// Both streams share the same *os.File, so os/exec does not need to copy
 	// through pipes and output order is preserved in the log.
@@ -305,6 +320,7 @@ func (g *Group) runForeground(ctx context.Context, command, workdir string, time
 
 	cmd := exec.CommandContext(runCtx, g.shellBin, "-c", command)
 	cmd.Dir = workdir
+	cmd.Env = g.environ()
 	configureProcessGroup(cmd)
 	cmd.Cancel = func() error {
 		return signalProcessTree(cmd, signalKill)

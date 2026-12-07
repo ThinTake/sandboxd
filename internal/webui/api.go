@@ -9,6 +9,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/yourorg/sandboxd/internal/activity"
+	"github.com/yourorg/sandboxd/internal/agentenv"
 	"github.com/yourorg/sandboxd/internal/terminal"
 	"github.com/yourorg/sandboxd/internal/tools/files"
 )
@@ -33,6 +34,10 @@ type Options struct {
 	// then answer 503 while every other route keeps working (existing
 	// embedders/tests that never adopted the feed are unaffected).
 	Activity *activity.Store
+	// PathStore is the shared extra-PATH store backing
+	// GET/PUT /api/v1/settings/shell-path. It may be nil: the settings
+	// endpoints then answer 503 while every other route keeps working.
+	PathStore *agentenv.Store
 }
 
 // API owns the web UI HTTP handlers.
@@ -41,6 +46,7 @@ type API struct {
 	guard          *files.PathGuard
 	maxUploadBytes int64
 	activity       *activity.Store
+	pathStore      *agentenv.Store
 	acceptOptions  websocket.AcceptOptions
 }
 
@@ -57,6 +63,7 @@ func New(opts Options) (*API, error) {
 		guard:          opts.PathGuard,
 		maxUploadBytes: opts.MaxUploadBytes,
 		activity:       opts.Activity,
+		pathStore:      opts.PathStore,
 		acceptOptions: websocket.AcceptOptions{
 			OriginPatterns:     opts.OriginPatterns,
 			InsecureSkipVerify: opts.InsecureSkipVerify,
@@ -93,6 +100,9 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 
 	mount("GET /api/v1/activity", a.handleActivityList)
 	mount("DELETE /api/v1/activity", a.handleActivityClear)
+
+	mount("GET /api/v1/settings/shell-path", a.handleShellPathGet)
+	mount("PUT /api/v1/settings/shell-path", a.handleShellPathPut)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import AuthGate from './components/AuthGate.svelte';
   import ActivityPanel from './components/ActivityPanel.svelte';
+  import ShellPathPanel from './components/ShellPathPanel.svelte';
   import FileManager from './components/FileManager.svelte';
   import FileEditor from './components/FileEditor.svelte';
   import TerminalTabs from './components/TerminalTabs.svelte';
@@ -24,6 +25,9 @@
   // Monitor drawer (MCP activity feed). The panel polls only while mounted,
   // so closing it stops all activity traffic.
   let monitorOpen = $state(false);
+  // Agent shell PATH settings drawer (extra PATH dirs for the agent shell).
+  // Mutually exclusive with the monitor: both are right-side drawers.
+  let settingsOpen = $state(false);
   // Reveal request from a terminal file-path click: the nonce makes
   // re-clicking the same file re-trigger the line jump in FileEditor.
   let revealRequest = $state<{ path: string; line?: number; nonce: number } | null>(null);
@@ -107,15 +111,31 @@
         <button
           type="button"
           aria-pressed={monitorOpen}
-          onclick={() => (monitorOpen = !monitorOpen)}
+          onclick={() => {
+            monitorOpen = !monitorOpen;
+            if (monitorOpen) settingsOpen = false;
+          }}
         >
           Monitor
+        </button>
+        <button
+          type="button"
+          aria-pressed={settingsOpen}
+          onclick={() => {
+            settingsOpen = !settingsOpen;
+            if (settingsOpen) monitorOpen = false;
+          }}
+        >
+          Settings
         </button>
         <button type="button" onclick={() => void signOut()}>Sign out</button>
       </span>
     </header>
     {#if monitorOpen}
       <ActivityPanel onClose={() => (monitorOpen = false)} />
+    {/if}
+    {#if settingsOpen}
+      <ShellPathPanel onClose={() => (settingsOpen = false)} />
     {/if}
     <div class="main">
       <aside class="left">

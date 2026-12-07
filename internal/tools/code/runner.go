@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/yourorg/sandboxd/internal/agentenv"
 )
 
 // languageSpec maps the public language enum to the configured runtime name,
@@ -74,7 +75,7 @@ func (g *Group) codeRun(ctx context.Context, args codeRunArgs) *mcp.CallToolResu
 		return errorResult("code_run: timeout must be zero or a positive number of milliseconds")
 	}
 
-	runtimePath, err := exec.LookPath(spec.binary)
+	runtimePath, err := agentenv.Lookup(spec.binary, g.pathDirs())
 	if err != nil {
 		return errorResult("code_run: language %q is unavailable: runtime %q was not found on PATH", language, spec.binary)
 	}
@@ -102,7 +103,7 @@ func (g *Group) codeRun(ctx context.Context, args codeRunArgs) *mcp.CallToolResu
 	defer cancel()
 
 	started := time.Now()
-	result, err := g.execute(runCtx, language, runtimePath, tmpDir, srcPath, workdir)
+	result, err := g.execute(runCtx, language, runtimePath, tmpDir, srcPath, workdir, g.environ())
 	result.DurationMs = time.Since(started).Milliseconds()
 	result.TimedOut = errors.Is(runCtx.Err(), context.DeadlineExceeded)
 	if err != nil {
@@ -113,14 +114,31 @@ func (g *Group) codeRun(ctx context.Context, args codeRunArgs) *mcp.CallToolResu
 	return textResult("%s", payload)
 }
 
-func (g *Group) execute(ctx context.Context, language, runtimePath, tmpDir, srcPath, workdir string) (runResult, error) {
-	if language == "rust" {
-		return runRust(ctx, runtimePath, tmpDir, srcPath, workdir)
+// pathDirs returns the configured extra PATH directories, or nil.
+func (g *Group) pathDirs() []string {
+	if g.pathStore == nil {
+		return nil
 	}
-	return runScript(ctx, language, runtimePath, srcPath, workdir)
+	return g.pathStore.Dirs()
 }
 
-func runScript(ctx context.Context, language, runtimePath, srcPath, workdir string) (runResult, error) {
+// environ returns the snippet environment: the daemon's environment with
+// the extra PATH directories prepended, or nil (inherit) without a store.
+func (g *Group) environ() []string {
+	if g.pathStore == nil {
+		return nil
+	}
+	return g.pathStore.Environ(os.Environ())
+}
+
+func (g *Group) execute(ctx context.Context, language, runtimePath, tmpDir, srcPath, workdir string, env []string) (runResult, error) {
+	if language == "rust" {
+		return runRust(ctx, runtimePath, tmpDir, srcPath, workdir, env)
+	}
+	return runScript(ctx, language, runtimePath, srcPath, workdir, env)
+}
+
+func runScript(ctx context.Context, language, runtimePath, srcPath, workdir string, env []string) (runResult, error) {
 	script := scriptArg(runtimePath, srcPath)
 	var cmd *exec.Cmd
 	if language == "go" {
@@ -130,11 +148,11 @@ func runScript(ctx context.Context, language, runtimePath, srcPath, workdir stri
 	}
 	cmd.Dir = workdir
 
-	return runCommand(cmd, runtimePath)
+	return runCommand(cmd, runtimePath, env)
 }
 
 // runRust compiles the snippet with rustc and then runs the produced binary.
-func runRust(ctx context.Context, runtimePath, tmpDir, srcPath, workdir string) (runResult, error) {
+func runRust(ctx context.Context, runtimePath, tmpDir, srcPath, workdir string, env []string) (runResult, error) {
 	outName := "program"
 	if runtime.GOOS == "windows" {
 		outName += ".exe"
@@ -143,7 +161,7 @@ func runRust(ctx context.Context, runtimePath, tmpDir, srcPath, workdir string) 
 
 	compile := exec.CommandContext(ctx, runtimePath, srcPath, "-o", outPath)
 	compile.Dir = workdir
-	compileResult, err := runCommand(compile, runtimePath)
+	compileResult, err := runCommand(compile, runtimePath, env)
 	if err != nil {
 		return compileResult, err
 	}
@@ -156,7 +174,7 @@ func runRust(ctx context.Context, runtimePath, tmpDir, srcPath, workdir string) 
 
 	run := exec.CommandContext(ctx, outPath)
 	run.Dir = workdir
-	runResultValue, err := runCommand(run, outPath)
+	runResultValue, err := runCommand(run, outPath, env)
 	if err != nil {
 		return runResultValue, err
 	}
@@ -182,10 +200,11 @@ func configureCommand(cmd *exec.Cmd) {
 	}
 }
 
-func runCommand(cmd *exec.Cmd, name string) (runResult, error) {
+func runCommand(cmd *exec.Cmd, name string, env []string) (runResult, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	cmd.Env = env // nil = inherit parent environment
 	configureCommand(cmd)
 
 	err := cmd.Run()

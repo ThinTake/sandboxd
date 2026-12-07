@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/yourorg/sandboxd/internal/activity"
+	"github.com/yourorg/sandboxd/internal/agentenv"
 	"github.com/yourorg/sandboxd/internal/auth"
 	"github.com/yourorg/sandboxd/internal/config"
 	"github.com/yourorg/sandboxd/internal/mcpserver"
@@ -41,7 +43,11 @@ func run() error {
 		return err
 	}
 
-	router, err := newRouterWithState(cfg, configuredToolGroups(cfg))
+	envStore, err := newAgentEnvStore(cfg)
+	if err != nil {
+		return err
+	}
+	router, err := newRouterWithState(cfg, configuredToolGroups(cfg, envStore), envStore)
 	if err != nil {
 		return err
 	}
@@ -113,12 +119,50 @@ func shutdownServices(ctx context.Context, router *routerState) {
 	}
 }
 
+// newAgentEnvStore builds the shared extra-PATH store: seeded from
+// tools.shell.extra_path_dirs, with any previously UI-saved value (in
+// ~/.sandboxd/agent-path.json — on the persistent /home/agent volume in
+// Docker) taking precedence. The same instance is shared by the shell
+// and code tool groups, the terminal manager, and the web UI settings
+// API, so a UI change applies to the next spawned command immediately.
+func newAgentEnvStore(cfg *config.Config) (*agentenv.Store, error) {
+	store, err := agentenv.NewStore(cfg.Tools.Shell.ExtraPathDirs, agentPathStateFile(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("configure agent PATH settings: %w", err)
+	}
+	return store, nil
+}
+
+// agentPathStateFile is where web UI PATH saves persist across restarts.
+func agentPathStateFile(cfg *config.Config) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".sandboxd", "agent-path.json")
+	}
+	return filepath.Join(cfg.Server.LogDir, "agent-path.json")
+}
+
+// ephemeralAgentEnvStore builds a non-persisting store from cfg for callers
+// that do not supply the shared store (tests). Invalid configured dirs
+// yield nil (inherit PATH) rather than failing construction.
+func ephemeralAgentEnvStore(cfg *config.Config) *agentenv.Store {
+	store, err := agentenv.NewStore(cfg.Tools.Shell.ExtraPathDirs, "")
+	if err != nil {
+		return nil
+	}
+	return store
+}
+
 // configuredToolGroups returns the production tool groups selected by cfg.
 // Each phase appends its group here behind the existing tools.<group>.enabled
-// flag without restructuring the router.
-func configuredToolGroups(cfg *config.Config) []mcpserver.GroupSpec {
+// flag without restructuring the router. envStore is the shared extra-PATH
+// store; nil builds an ephemeral one seeded from cfg (no persistence and
+// no web UI sharing — production wiring always passes the shared store).
+func configuredToolGroups(cfg *config.Config, envStore *agentenv.Store) []mcpserver.GroupSpec {
 	if cfg == nil {
 		return nil
+	}
+	if envStore == nil {
+		envStore = ephemeralAgentEnvStore(cfg)
 	}
 	var groups []mcpserver.GroupSpec
 	if cfg.Tools.Files.Enabled {
@@ -135,6 +179,7 @@ func configuredToolGroups(cfg *config.Config) []mcpserver.GroupSpec {
 				ShellBin:       cfg.Tools.Shell.ShellBin,
 				DefaultTimeout: time.Duration(cfg.Tools.Shell.DefaultTimeoutMs) * time.Millisecond,
 				MaxOutputBytes: cfg.Tools.Shell.MaxOutputBytes,
+				PathStore:      envStore,
 			}),
 			Enabled: true,
 		})
@@ -145,6 +190,7 @@ func configuredToolGroups(cfg *config.Config) []mcpserver.GroupSpec {
 				WorkspaceDir:   cfg.Server.WorkspaceDir,
 				DefaultTimeout: time.Duration(cfg.Tools.Code.DefaultTimeoutMs) * time.Millisecond,
 				Runtimes:       cfg.Tools.Code.Runtimes,
+				PathStore:      envStore,
 			}),
 			Enabled: true,
 		})
@@ -161,11 +207,18 @@ type routerState struct {
 	// activity is the shared in-memory MCP activity feed (middleware writes,
 	// web UI API reads). Kept on the state so tests can assert on it.
 	activity *activity.Store
+	// envPath is the shared extra-PATH store behind the web UI shell PATH
+	// settings and every spawned agent process.
+	envPath *agentenv.Store
 }
 
 // newRouter builds the HTTP surface used by the existing tests.
 func newRouter(cfg *config.Config) (http.Handler, error) {
-	router, err := newRouterWithState(cfg, configuredToolGroups(cfg))
+	envStore, err := newAgentEnvStore(cfg)
+	if err != nil {
+		return nil, err
+	}
+	router, err := newRouterWithState(cfg, configuredToolGroups(cfg, envStore), envStore)
 	if err != nil {
 		return nil, err
 	}
@@ -173,9 +226,11 @@ func newRouter(cfg *config.Config) (http.Handler, error) {
 }
 
 // newRouterWithGroups builds the HTTP router and MCP server for the given tool
-// groups. It keeps the Phase 0-3 signature for existing tests.
-func newRouterWithGroups(cfg *config.Config, groups []mcpserver.GroupSpec) (http.Handler, *mcpserver.Server, error) {
-	router, err := newRouterWithState(cfg, groups)
+// groups. Callers that build groups with a shared envStore must pass the
+// same instance here so web UI PATH changes reach those groups; nil builds
+// an ephemeral store seeded from cfg for the web UI/terminal only.
+func newRouterWithGroups(cfg *config.Config, groups []mcpserver.GroupSpec, envStore *agentenv.Store) (http.Handler, *mcpserver.Server, error) {
+	router, err := newRouterWithState(cfg, groups, envStore)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -184,10 +239,18 @@ func newRouterWithGroups(cfg *config.Config, groups []mcpserver.GroupSpec) (http
 
 // newRouterWithState builds the HTTP router, MCP server, and (when the web UI
 // is enabled) the terminal manager. The MCP endpoint and every web UI API route
-// except login/status are wrapped in the same authenticator.
-func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*routerState, error) {
+// except login/status are wrapped in the same authenticator. A nil envStore
+// builds an ephemeral one seeded from cfg; a nil groups slice builds the
+// production groups from cfg.
+func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envStore *agentenv.Store) (*routerState, error) {
 	if cfg == nil {
 		return nil, errors.New("config is required")
+	}
+	if envStore == nil {
+		envStore = ephemeralAgentEnvStore(cfg)
+	}
+	if groups == nil {
+		groups = configuredToolGroups(cfg, envStore)
 	}
 
 	mux := http.NewServeMux()
@@ -230,7 +293,7 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*rout
 	activityStore := activity.NewStore()
 	mux.Handle(mcpserver.Endpoint, auth.RequireAuthWithQueryKey(authenticator, activity.Middleware(activityStore, mcpServer.Handler()), "api_key"))
 
-	state := &routerState{handler: mux, mcp: mcpServer, activity: activityStore}
+	state := &routerState{handler: mux, mcp: mcpServer, activity: activityStore, envPath: envStore}
 
 	// Phase 4: terminal REST/WS and file-manager REST are mounted only when
 	// tools.web_ui.enabled is true. With the flag off these paths are absent
@@ -241,12 +304,14 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec) (*rout
 			WorkspaceDir:       cfg.Server.WorkspaceDir,
 			AllowExternalPaths: cfg.Tools.Files.AllowExternalPaths,
 			MaxTabs:            cfg.Tools.WebUI.MaxTerminalTabs,
+			PathStore:          envStore,
 		})
 		api, err := webui.New(webui.Options{
 			Terminals:      terminals,
 			PathGuard:      files.NewPathGuard(cfg.Server.WorkspaceDir, cfg.Tools.Files.AllowExternalPaths),
 			MaxUploadBytes: cfg.Tools.WebUI.MaxUploadBytes,
 			Activity:       activityStore,
+			PathStore:      envStore,
 		})
 		if err != nil {
 			_ = mcpServer.Shutdown(context.Background())

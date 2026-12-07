@@ -291,6 +291,32 @@ export function clearActivity(): Promise<{ cleared: boolean }> {
   return request<{ cleared: boolean }>('/api/v1/activity', { method: 'DELETE' });
 }
 
+// --- Shell PATH settings ----------------------------------------------------
+
+/**
+ * Response of GET/PUT /api/v1/settings/shell-path: the extra directories
+ * prepended to PATH for agent-spawned processes, the resulting effective
+ * PATH, and whether saves persist across restarts.
+ */
+export interface ShellPathSettings {
+  extra_path_dirs: string[];
+  effective_path: string;
+  persistent: boolean;
+}
+
+/** GET /api/v1/settings/shell-path — current agent shell PATH settings. */
+export function getShellPathSettings(): Promise<ShellPathSettings> {
+  return request<ShellPathSettings>('/api/v1/settings/shell-path');
+}
+
+/** PUT /api/v1/settings/shell-path with {"extra_path_dirs": [...]}. */
+export function updateShellPathSettings(extraPathDirs: string[]): Promise<ShellPathSettings> {
+  return request<ShellPathSettings>(
+    '/api/v1/settings/shell-path',
+    jsonInit('PUT', { extra_path_dirs: extraPathDirs }),
+  );
+}
+
 /** Join a directory path (OS-style, as returned by the API) with a name. */
 export function joinPath(dir: string, name: string): string {
   if (dir.endsWith('/') || dir.endsWith('\\')) return dir + name;

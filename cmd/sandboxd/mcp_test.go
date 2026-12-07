@@ -136,7 +136,7 @@ func listToolNames(t *testing.T, session *mcp.ClientSession) map[string]bool {
 }
 
 func TestMCPRouteRequiresBearer(t *testing.T) {
-	handler, mcpServer, err := newRouterWithGroups(testConfig(), nil)
+	handler, mcpServer, err := newRouterWithGroups(testConfig(), []mcpserver.GroupSpec{}, nil)
 	if err != nil {
 		t.Fatalf("newRouterWithGroups() error = %v", err)
 	}
@@ -165,7 +165,7 @@ func TestMCPRouteRequiresBearer(t *testing.T) {
 }
 
 func TestMCPQueryKeyAuth(t *testing.T) {
-	handler, mcpServer, err := newRouterWithGroups(testConfig(), nil)
+	handler, mcpServer, err := newRouterWithGroups(testConfig(), []mcpserver.GroupSpec{}, nil)
 	if err != nil {
 		t.Fatalf("newRouterWithGroups() error = %v", err)
 	}
@@ -222,7 +222,7 @@ func TestMCPConfigFlagControlsGroupRegistration(t *testing.T) {
 			handler, mcpServer, err := newRouterWithGroups(cfg, []mcpserver.GroupSpec{{
 				Group:   group,
 				Enabled: cfg.Tools.Code.Enabled,
-			}})
+			}}, nil)
 			if err != nil {
 				t.Fatalf("newRouterWithGroups() error = %v", err)
 			}
@@ -285,7 +285,7 @@ func TestMCPCodeEnvToggleRemovesCodeRun(t *testing.T) {
 	handler, mcpServer, err := newRouterWithGroups(cfg, []mcpserver.GroupSpec{{
 		Group:   group,
 		Enabled: cfg.Tools.Code.Enabled,
-	}})
+	}}, nil)
 	if err != nil {
 		t.Fatalf("newRouterWithGroups() error = %v", err)
 	}
@@ -311,7 +311,7 @@ func TestConfiguredToolGroupsIncludesFilesWhenEnabled(t *testing.T) {
 	cfg.Tools.Shell.Enabled = false
 	cfg.Tools.Code.Enabled = false
 
-	groups := configuredToolGroups(cfg)
+	groups := configuredToolGroups(cfg, nil)
 	if len(groups) != 1 {
 		t.Fatalf("configuredToolGroups() = %d groups, want 1 (files)", len(groups))
 	}
@@ -323,7 +323,7 @@ func TestConfiguredToolGroupsIncludesFilesWhenEnabled(t *testing.T) {
 	}
 
 	cfg.Tools.Files.Enabled = false
-	if groups := configuredToolGroups(cfg); len(groups) != 0 {
+	if groups := configuredToolGroups(cfg, nil); len(groups) != 0 {
 		t.Fatalf("configuredToolGroups() = %d groups with files disabled, want 0", len(groups))
 	}
 }
@@ -361,7 +361,7 @@ func TestMCPFilesEnvToggleRemovesFilesTools(t *testing.T) {
 			}
 			cfg.Server.WorkspaceDir = t.TempDir()
 
-			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg))
+			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg, nil), nil)
 			if err != nil {
 				t.Fatalf("newRouterWithGroups() error = %v", err)
 			}
@@ -409,7 +409,7 @@ func TestMCPEnvTogglesRemoveShellTools(t *testing.T) {
 			cfg.Server.LogDir = t.TempDir()
 			cfg.Tools.Code.Enabled = false
 
-			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg))
+			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg, nil), nil)
 			if err != nil {
 				t.Fatalf("newRouterWithGroups() error = %v", err)
 			}
@@ -457,7 +457,7 @@ func TestMCPEnvTogglesRemoveCodeRunWithRealGroup(t *testing.T) {
 			cfg.Server.LogDir = t.TempDir()
 			cfg.Tools.Shell.Enabled = false
 
-			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg))
+			handler, mcpServer, err := newRouterWithGroups(cfg, configuredToolGroups(cfg, nil), nil)
 			if err != nil {
 				t.Fatalf("newRouterWithGroups() error = %v", err)
 			}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/yourorg/sandboxd/internal/agentenv"
 )
 
 // GroupName is the name reported by the shell tool group.
@@ -36,6 +37,10 @@ type Options struct {
 	DefaultTimeout time.Duration
 	// MaxOutputBytes caps inline foreground output; the full log is always kept.
 	MaxOutputBytes int
+	// PathStore, when set, supplies extra directories prepended to PATH
+	// for every command (read live, so web UI changes apply immediately).
+	// Nil means inherit the daemon's PATH unchanged.
+	PathStore *agentenv.Store
 }
 
 // Group implements mcpserver.ToolGroup for shell command execution.
@@ -44,7 +49,17 @@ type Group struct {
 	shellBin       string
 	defaultTimeout time.Duration
 	maxOutputBytes int
+	pathStore      *agentenv.Store
 	jobs           *Manager
+}
+
+// environ returns the environment for a spawned shell: the daemon's
+// environment with the configured extra PATH directories prepended.
+func (g *Group) environ() []string {
+	if g.pathStore == nil {
+		return nil // nil Cmd.Env = inherit parent environment
+	}
+	return g.pathStore.Environ(os.Environ())
 }
 
 // NewGroup builds a shell tool group. Zero values fall back to the defaults
@@ -70,7 +85,8 @@ func NewGroup(opts Options) *Group {
 		shellBin:       opts.ShellBin,
 		defaultTimeout: opts.DefaultTimeout,
 		maxOutputBytes: opts.MaxOutputBytes,
-		jobs:           NewManager(opts.LogDir),
+		pathStore:      opts.PathStore,
+		jobs:           NewManager(opts.LogDir, opts.PathStore),
 	}
 }
 

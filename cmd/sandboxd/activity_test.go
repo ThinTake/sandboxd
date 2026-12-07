@@ -24,7 +24,7 @@ func TestRouterActivityFeed(t *testing.T) {
 	cfg.Server.WorkspaceDir = t.TempDir()
 	state, err := newRouterWithState(cfg, []mcpserver.GroupSpec{
 		{Group: &stubToolGroup{name: "stub", toolName: "echo"}, Enabled: true},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("newRouterWithState() error = %v", err)
 	}

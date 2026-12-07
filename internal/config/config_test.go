@@ -31,6 +31,9 @@ func TestDefault(t *testing.T) {
 		cfg.Tools.Shell.DefaultTimeoutMs != 120000 || cfg.Tools.Shell.MaxOutputBytes != 51200 {
 		t.Errorf("unexpected shell defaults: %+v", cfg.Tools.Shell)
 	}
+	if len(cfg.Tools.Shell.ExtraPathDirs) != 0 {
+		t.Errorf("unexpected shell extra_path_dirs default: %+v", cfg.Tools.Shell.ExtraPathDirs)
+	}
 	if !cfg.Tools.Code.Enabled || cfg.Tools.Code.DefaultTimeoutMs != 60000 {
 		t.Errorf("unexpected code defaults: %+v", cfg.Tools.Code)
 	}
@@ -112,11 +115,15 @@ func TestLoadWithEnvOverrides(t *testing.T) {
 				EnvToolsShellBin:              "/bin/zsh",
 				EnvToolsShellDefaultTimeoutMs: "5000",
 				EnvToolsShellMaxOutputBytes:   "1024",
+				EnvToolsShellExtraPathDirs:    "/home/agent/j2v-bin, /opt/bin",
 			},
 			check: func(t *testing.T, cfg *Config) {
 				shell := cfg.Tools.Shell
 				if shell.Enabled || shell.ShellBin != "/bin/zsh" || shell.DefaultTimeoutMs != 5000 || shell.MaxOutputBytes != 1024 {
 					t.Errorf("shell overrides not applied: %+v", shell)
+				}
+				if want := []string{"/home/agent/j2v-bin", "/opt/bin"}; !reflect.DeepEqual(shell.ExtraPathDirs, want) {
+					t.Errorf("shell extra_path_dirs = %v, want %v", shell.ExtraPathDirs, want)
 				}
 			},
 		},
@@ -193,6 +200,7 @@ tools:
   shell:
     shell_bin: "/bin/dash"
     default_timeout_ms: 1000
+    extra_path_dirs: ["/home/agent/j2v-bin"]
   code:
     runtimes: ["python3"]
   web_ui:
@@ -228,6 +236,9 @@ tools:
 	}
 	if cfg.Tools.Shell.ShellBin != "/bin/dash" || cfg.Tools.Shell.DefaultTimeoutMs != 1000 || cfg.Tools.Shell.MaxOutputBytes != 2048 {
 		t.Errorf("shell config = %+v", cfg.Tools.Shell)
+	}
+	if want := []string{"/home/agent/j2v-bin"}; !reflect.DeepEqual(cfg.Tools.Shell.ExtraPathDirs, want) {
+		t.Errorf("shell extra_path_dirs = %v, want %v", cfg.Tools.Shell.ExtraPathDirs, want)
 	}
 	if want := []string{"python3"}; !reflect.DeepEqual(cfg.Tools.Code.Runtimes, want) {
 		t.Errorf("runtimes = %q, want %q", cfg.Tools.Code.Runtimes, want)

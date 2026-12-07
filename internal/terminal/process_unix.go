@@ -23,10 +23,10 @@ type unixProcess struct {
 	exitCode int
 }
 
-func newProcess(shellBin, dir string, cols, rows uint16) (process, error) {
+func newProcess(shellBin, dir string, cols, rows uint16, env []string) (process, error) {
 	cmd := exec.Command(shellBin)
 	cmd.Dir = dir
-	cmd.Env = withTermEnv(os.Environ())
+	cmd.Env = withTermEnv(env)
 
 	master, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: cols, Rows: rows})
 	if err != nil {

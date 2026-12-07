@@ -31,7 +31,7 @@ type windowsProcess struct {
 	exitCode int
 }
 
-func newProcess(shellBin, dir string, cols, rows uint16) (process, error) {
+func newProcess(shellBin, dir string, cols, rows uint16, env []string) (process, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -45,7 +45,7 @@ func newProcess(shellBin, dir string, cols, rows uint16) (process, error) {
 
 	cmd := exec.Command(shellBin)
 	cmd.Dir = dir
-	cmd.Env = withTermEnv(os.Environ())
+	cmd.Env = withTermEnv(env)
 	cmd.Stdin = inR
 	cmd.Stdout = outW
 	cmd.Stderr = outW

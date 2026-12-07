@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yourorg/sandboxd/internal/agentenv"
 	"github.com/yourorg/sandboxd/internal/tools/files"
 )
 
@@ -69,6 +70,10 @@ type Options struct {
 	MaxTabs int
 	// ScrollbackBytes overrides DefaultScrollbackBytes when positive.
 	ScrollbackBytes int
+	// PathStore, when set, supplies extra directories prepended to PATH
+	// for newly spawned terminal shells. Existing sessions keep the
+	// environment they started with. Nil means inherit PATH unchanged.
+	PathStore *agentenv.Store
 }
 
 // Manager owns the terminal sessions of one daemon.
@@ -77,6 +82,7 @@ type Manager struct {
 	guard      *files.PathGuard
 	maxTabs    int
 	scrollback int
+	pathStore  *agentenv.Store
 
 	idCounter    atomic.Uint64
 	titleCounter atomic.Uint64
@@ -104,6 +110,7 @@ func NewManager(opts Options) *Manager {
 		guard:      files.NewPathGuard(opts.WorkspaceDir, opts.AllowExternalPaths),
 		maxTabs:    maxTabs,
 		scrollback: scrollback,
+		pathStore:  opts.PathStore,
 		sessions:   make(map[string]*Session),
 	}
 }
@@ -130,7 +137,7 @@ func (m *Manager) Start(title, cwd string) (*Session, error) {
 	}
 
 	id := m.newSessionID()
-	session, err := newSession(id, title, resolvedCwd, m.shellBin, m.scrollback)
+	session, err := newSession(id, title, resolvedCwd, m.shellBin, m.scrollback, m.environ())
 	if err != nil {
 		return nil, err
 	}
@@ -308,8 +315,17 @@ type Session struct {
 	nextSub  uint64
 }
 
-func newSession(id, title, cwd, shellBin string, scrollback int) (*Session, error) {
-	proc, err := newProcess(shellBin, cwd, DefaultCols, DefaultRows)
+// environ returns the environment for a new terminal shell: the daemon's
+// environment with any extra PATH directories prepended.
+func (m *Manager) environ() []string {
+	if m.pathStore == nil {
+		return os.Environ()
+	}
+	return m.pathStore.Environ(os.Environ())
+}
+
+func newSession(id, title, cwd, shellBin string, scrollback int, env []string) (*Session, error) {
+	proc, err := newProcess(shellBin, cwd, DefaultCols, DefaultRows, env)
 	if err != nil {
 		return nil, fmt.Errorf("start shell %q: %w", shellBin, err)
 	}

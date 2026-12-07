@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/yourorg/sandboxd/internal/agentenv"
 )
 
 func newTestShellGroup(t *testing.T, configure ...func(*Options)) (*Group, string) {
@@ -120,6 +121,51 @@ func TestShellForeground(t *testing.T) {
 	}
 	if string(logged) != result.StdoutStderr {
 		t.Errorf("log = %q, want inline output %q", string(logged), result.StdoutStderr)
+	}
+}
+
+func TestShellExtraPathDirsReachCommands(t *testing.T) {
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "sandboxd-path-test-cmd")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho path-test-ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := agentenv.NewStore([]string{dir}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, _ := newTestShellGroup(t, func(opts *Options) {
+		opts.PathStore = store
+	})
+
+	// Foreground: the binary only exists in the extra PATH directory.
+	result := decodeResult[foregroundResult](t, group.shell(context.Background(), shellArgs{
+		Command: "sandboxd-path-test-cmd",
+	}))
+	if result.ExitCode != 0 || !strings.Contains(result.StdoutStderr, "path-test-ok") {
+		t.Fatalf("foreground with extra PATH dir: exit=%d output=%q, want exit 0 with path-test-ok", result.ExitCode, result.StdoutStderr)
+	}
+
+	// Background jobs get the same environment.
+	job := decodeResult[backgroundResult](t, group.shell(context.Background(), shellArgs{
+		Command:    `sandboxd-path-test-cmd`,
+		Background: true,
+	}))
+	waitForTestJobExit(t, group, job.JobID, 10*time.Second)
+	output := decodeResult[outputResult](t, group.shellOutput(context.Background(), shellOutputArgs{JobID: job.JobID}))
+	if !strings.Contains(output.Output, "path-test-ok") {
+		t.Fatalf("background output = %q, want path-test-ok", output.Output)
+	}
+
+	// Updates are read live: clearing the store removes the directory.
+	if _, err := store.Set(nil); err != nil {
+		t.Fatal(err)
+	}
+	result = decodeResult[foregroundResult](t, group.shell(context.Background(), shellArgs{
+		Command: "sandboxd-path-test-cmd",
+	}))
+	if result.ExitCode == 0 || strings.Contains(result.StdoutStderr, "path-test-ok") {
+		t.Fatalf("after clearing extra PATH dirs: exit=%d output=%q, want failure without path-test-ok", result.ExitCode, result.StdoutStderr)
 	}
 }
 

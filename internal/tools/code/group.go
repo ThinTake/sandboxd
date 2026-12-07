@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/yourorg/sandboxd/internal/agentenv"
 )
 
 // GroupName is the name reported by the code tool group.
@@ -27,6 +28,10 @@ type Options struct {
 	// Runtimes lists runtime names that may be used (python3, node, go, rust,
 	// bash). Languages whose runtime is absent are rejected.
 	Runtimes []string
+	// PathStore, when set, supplies extra directories prepended to PATH:
+	// runtimes are looked up through them and snippets inherit the
+	// resulting environment. Nil means use the daemon's PATH unchanged.
+	PathStore *agentenv.Store
 }
 
 // Group implements mcpserver.ToolGroup for code execution.
@@ -35,6 +40,7 @@ type Group struct {
 	defaultTimeout time.Duration
 	runtimes       map[string]bool
 	runtimeOrder   []string
+	pathStore      *agentenv.Store
 }
 
 // NewGroup builds a code tool group.
@@ -60,6 +66,7 @@ func NewGroup(opts Options) *Group {
 		defaultTimeout: opts.DefaultTimeout,
 		runtimes:       runtimes,
 		runtimeOrder:   order,
+		pathStore:      opts.PathStore,
 	}
 }
 

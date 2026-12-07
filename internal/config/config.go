@@ -41,6 +41,7 @@ const (
 	EnvToolsShellBin              = "SANDBOX_TOOLS_SHELL_BIN"
 	EnvToolsShellDefaultTimeoutMs = "SANDBOX_TOOLS_SHELL_DEFAULT_TIMEOUT_MS"
 	EnvToolsShellMaxOutputBytes   = "SANDBOX_TOOLS_SHELL_MAX_OUTPUT_BYTES"
+	EnvToolsShellExtraPathDirs    = "SANDBOX_TOOLS_SHELL_EXTRA_PATH_DIRS" // comma-separated list
 
 	EnvToolsCodeEnabled          = "SANDBOX_TOOLS_CODE_ENABLED"
 	EnvToolsCodeDefaultTimeoutMs = "SANDBOX_TOOLS_CODE_DEFAULT_TIMEOUT_MS"
@@ -92,6 +93,13 @@ type ShellConfig struct {
 	ShellBin         string `yaml:"shell_bin"`
 	DefaultTimeoutMs int    `yaml:"default_timeout_ms"`
 	MaxOutputBytes   int    `yaml:"max_output_bytes"`
+	// ExtraPathDirs are directories prepended to PATH for every process
+	// sandboxd spawns for the agent (shell tool, code_run, terminals).
+	// They seed the runtime store in internal/agentenv at startup and can
+	// be changed live from the web UI, which persists its own value; see
+	// that package for precedence. Empty means inherit the daemon's PATH
+	// unchanged.
+	ExtraPathDirs []string `yaml:"extra_path_dirs"`
 }
 
 // CodeConfig configures the code execution tool group.
@@ -130,6 +138,7 @@ func Default() *Config {
 				ShellBin:         "/bin/bash",
 				DefaultTimeoutMs: 120000,
 				MaxOutputBytes:   51200,
+				ExtraPathDirs:    []string{},
 			},
 			Code: CodeConfig{
 				Enabled:          true,
@@ -218,6 +227,7 @@ func (c *Config) Validate() error {
 func (c *Config) normalize() {
 	c.Auth.Mode = strings.TrimSpace(c.Auth.Mode)
 	c.Auth.APIKeys = normalizeList(c.Auth.APIKeys)
+	c.Tools.Shell.ExtraPathDirs = normalizeList(c.Tools.Shell.ExtraPathDirs)
 	c.Tools.Code.Runtimes = normalizeList(c.Tools.Code.Runtimes)
 }
 
@@ -281,6 +291,9 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 		if err := setInt(&c.Tools.Shell.MaxOutputBytes, EnvToolsShellMaxOutputBytes, v); err != nil {
 			return err
 		}
+	}
+	if v, ok := lookup(EnvToolsShellExtraPathDirs); ok {
+		c.Tools.Shell.ExtraPathDirs = splitList(v)
 	}
 
 	if v, ok := lookup(EnvToolsCodeEnabled); ok {

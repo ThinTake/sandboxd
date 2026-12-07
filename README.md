@@ -132,6 +132,7 @@ Precedence: **built-in defaults → YAML file → `SANDBOX_*` environment variab
 | Shell binary | `tools.shell.shell_bin` | `SANDBOX_TOOLS_SHELL_BIN` | `/bin/bash` |
 | Shell default timeout (ms) | `tools.shell.default_timeout_ms` | `SANDBOX_TOOLS_SHELL_DEFAULT_TIMEOUT_MS` | `120000` |
 | Shell inline output cap (bytes) | `tools.shell.max_output_bytes` | `SANDBOX_TOOLS_SHELL_MAX_OUTPUT_BYTES` | `51200` |
+| Extra agent PATH dirs (comma-separated; seeds the web UI Settings value) | `tools.shell.extra_path_dirs` | `SANDBOX_TOOLS_SHELL_EXTRA_PATH_DIRS` | _(empty)_ |
 | Code tools enabled | `tools.code.enabled` | `SANDBOX_TOOLS_CODE_ENABLED` | `true` |
 | Code default timeout (ms) | `tools.code.default_timeout_ms` | `SANDBOX_TOOLS_CODE_DEFAULT_TIMEOUT_MS` | `60000` |
 | Code runtimes (comma-separated) | `tools.code.runtimes` | `SANDBOX_TOOLS_CODE_RUNTIMES` | `python3,node,go,rust,bash` |
@@ -144,6 +145,24 @@ Disabling a tool group removes its tools from MCP `tools/list` entirely
 UI removes `/ui/` and all `/api/v1/*` routes (except auth) with 404s.
 `auth.mode: none` disables authentication entirely — **development only, never
 expose it.**
+
+### Agent shell PATH (web UI Settings)
+
+The agent's shell tool runs `bash -c`, a non-interactive shell that never
+reads `.bashrc` — so `export PATH=...` in `.bashrc` does **not** reach the
+agent (it only affects interactive terminals). Instead, extra directories
+can be prepended to `PATH` for everything sandboxd spawns for the agent
+(shell tool, `code_run`, and newly opened terminals):
+
+- **Web UI:** top bar **Settings** → *Agent shell PATH* — one absolute
+  directory per line (`~` expands). Saves apply to the next command
+  immediately (already-running shells keep their environment) and persist
+  to `~/.sandboxd/agent-path.json` across restarts (in Docker that's the
+  persistent `/home/agent` volume). A persisted UI value wins over the
+  config/env seed below at startup.
+- **Config:** seed the same list declaratively with
+  `tools.shell.extra_path_dirs` / `SANDBOX_TOOLS_SHELL_EXTRA_PATH_DIRS`
+  (see table above).
 
 ---
 
@@ -295,7 +314,7 @@ Open `http://127.0.0.1:8080/ui/` and log in with the API key.
   reopens it, and the file-manager highlight follows tab switches/closes);
   `×` closes a tab (asking first when it has unsaved changes). Renaming or
   deleting an open file in the file manager retargets/closes its tab
-  accordingly. Images (including SVG), PDFs, and videos preview inline with
+  accordingly. Images (including SVG), PDFs, videos, and audio (wav/mp3/…) preview inline with
   a correctly typed preview — including files over the 10 MiB inline cap,
   as do other oversized files, which instead show an info panel (path,
   size, modified time, permissions, type) rather than an error; other
