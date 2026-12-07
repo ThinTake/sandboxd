@@ -746,8 +746,12 @@
         // Already released.
       }
     }
-    // A press that never became a drag (<4px) on empty space clears.
-    if (!cancelled && !wasDrag) clearSelection();
+    // A press that never became a drag (<4px) on empty space clears
+    // selection and resets the current directory to the workspace root.
+    if (!cancelled && !wasDrag) {
+      clearSelection();
+      currentDir = rootPath;
+    }
   }
 
   // --- Context menu ----------------------------------------------------------
@@ -767,6 +771,10 @@
       // selects only it (no activation/expand).
       selectedPaths = new Set([path]);
       anchorPath = path;
+    } else if (path === null) {
+      // Background click: operations from this menu target the workspace
+      // root, so the current-directory label should agree.
+      currentDir = rootPath;
     }
     const x = Math.max(0, Math.min(event.clientX, window.innerWidth - 240));
     const y = Math.max(0, Math.min(event.clientY, window.innerHeight - 360));
@@ -784,7 +792,7 @@
   }
 
   function contextTargetDir(): string {
-    if (!contextMenu?.path) return currentDir;
+    if (!contextMenu?.path) return rootPath;
     return contextMenu.isDir ? contextMenu.path : parentPath(contextMenu.path);
   }
 
