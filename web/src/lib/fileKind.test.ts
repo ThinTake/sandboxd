@@ -46,6 +46,17 @@ describe('classifyFile', () => {
     assert.equal(classifyFile('/workspace/clip.ogg', true), 'preview-video');
   });
 
+  it('previews audio regardless of the binary flag', () => {
+    assert.equal(classifyFile('x.wav', true), 'preview-audio');
+    assert.equal(classifyFile('x.wav', false), 'preview-audio');
+    assert.equal(classifyFile('/workspace/sound.wav', true), 'preview-audio');
+    assert.equal(classifyFile('/workspace/song.mp3', true), 'preview-audio');
+    assert.equal(classifyFile('/workspace/song.mp3', false), 'preview-audio');
+    assert.equal(classifyFile('/workspace/song.m4a', true), 'preview-audio');
+    assert.equal(classifyFile('/workspace/song.flac', true), 'preview-audio');
+    assert.equal(classifyFile('/workspace/song.opus', true), 'preview-audio');
+  });
+
   it('treats other binaries as info-only', () => {
     assert.equal(classifyFile('/workspace/archive.bin', true), 'info');
     assert.equal(classifyFile('/workspace/archive.zip', true), 'info');
@@ -78,6 +89,11 @@ describe('mimeForPath', () => {
     ['/w/clip.mov', 'video/quicktime'],
     ['/w/clip.m4v', 'video/x-m4v'],
     ['/w/clip.ogg', 'video/ogg'],
+    ['/w/sound.wav', 'audio/wav'],
+    ['/w/song.mp3', 'audio/mpeg'],
+    ['/w/song.m4a', 'audio/mp4'],
+    ['/w/song.flac', 'audio/flac'],
+    ['/w/song.opus', 'audio/opus'],
     ['/w/notes.txt', 'application/octet-stream'],
     ['/w/archive.zip', 'application/octet-stream'],
     ['/w/noext', 'application/octet-stream'],
@@ -99,6 +115,8 @@ describe('initialLoadPlan', () => {
     assert.equal(initialLoadPlan('/w/icon.svg'), 'preview');
     assert.equal(initialLoadPlan('/w/photo.png'), 'preview');
     assert.equal(initialLoadPlan('/w/clip.mp4'), 'preview');
+    assert.equal(initialLoadPlan('x.wav'), 'preview');
+    assert.equal(initialLoadPlan('/w/song.mp3'), 'preview');
   });
 
   it('keeps preview precedence even after a 413 status', () => {

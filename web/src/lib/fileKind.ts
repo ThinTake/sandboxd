@@ -12,6 +12,7 @@ export type FileKind =
   | 'preview-image'
   | 'preview-pdf'
   | 'preview-video'
+  | 'preview-audio'
   | 'info';
 
 const IMAGE_EXTENSIONS = new Set([
@@ -26,6 +27,8 @@ const IMAGE_EXTENSIONS = new Set([
 ]);
 
 const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogg']);
+
+const AUDIO_EXTENSIONS = new Set(['wav', 'mp3', 'm4a', 'flac', 'opus']);
 
 /** Basename of an OS-style path as returned by the API (`/` or `\` separated). */
 export function baseName(path: string): string {
@@ -50,6 +53,7 @@ export function classifyFile(path: string, binary: boolean): FileKind {
   if (IMAGE_EXTENSIONS.has(ext)) return 'preview-image';
   if (ext === 'pdf') return 'preview-pdf';
   if (VIDEO_EXTENSIONS.has(ext)) return 'preview-video';
+  if (AUDIO_EXTENSIONS.has(ext)) return 'preview-audio';
   return binary ? 'info' : 'edit';
 }
 
@@ -104,6 +108,11 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   mov: 'video/quicktime',
   m4v: 'video/x-m4v',
   ogg: 'video/ogg',
+  wav: 'audio/wav',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  opus: 'audio/opus',
 };
 
 /**
@@ -121,7 +130,7 @@ export type InitialLoadPlan = 'preview' | 'read' | 'info-on-413';
 
 /**
  * How FileEditor should initially load a path. Preview extensions
- * (image/PDF/video, including SVG) go straight to the typed-blob preview
+ * (image/PDF/video/audio, including SVG) go straight to the typed-blob preview
  * download and never touch the capped `readFile` endpoint, so media
  * larger than the 10 MiB inline cap still previews. Everything else is
  * read first; if that read fails with HTTP 413 (file too large),

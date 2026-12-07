@@ -193,7 +193,7 @@
   // Load (or reload, after a rename-retarget) one tab's content.
   //
   // Load-order plan (see initialLoadPlan in fileKind.ts):
-  //  1. Preview extensions (image/PDF/video incl. SVG): skip the capped
+  //  1. Preview extensions (image/PDF/video/audio incl. SVG): skip the capped
   //     readFile (10 MiB server-side) entirely and download the raw bytes
   //     straight to a typed-blob preview, so media over the cap previews
   //     instead of erroring. NOTE: preview blobs are fully loaded into
@@ -690,6 +690,15 @@
             </video>
           {/if}
         </div>
+      {:else if activeTab.kind === 'preview-audio'}
+        <div class="preview pad">
+          {#if activeTab.previewUrl}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <audio src={activeTab.previewUrl} controls preload="metadata">
+              Your browser does not support audio playback.
+            </audio>
+          {/if}
+        </div>
       {:else if activeTab.kind === 'info'}
         <div class="info pad">
           <h2>{activeTab.name}</h2>
@@ -855,6 +864,9 @@
     max-width: 100%;
     max-height: 100%;
     background: #000;
+  }
+  .preview audio {
+    width: 100%;
   }
   .info h2 {
     font-size: 1rem;
