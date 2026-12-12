@@ -1,6 +1,8 @@
 .git
 .gitignore
 **/*.md
+# Local compose secrets — must never enter the build context/cache.
+.env
 
 # Host build outputs must never enter the image build context. In
 # particular internal/webui/dist is rebuilt from web/ in the web-builder

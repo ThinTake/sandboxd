@@ -54,6 +54,12 @@ docker compose ps        # wait for "(healthy)"
 docker compose down      # stop (the workspace volume is kept)
 ```
 
+`SANDBOX_API_KEY` is required by Compose (no default — set it in `.env` or
+the shell). The Cloudflare Tunnel service is opt-in so a plain
+`docker compose up` stays loopback-only:
+`docker compose --profile tunnel up --build -d` (with
+`CLOUDFLARE_TUNNEL_TOKEN` set in `.env`).
+
 Then:
 
 ```bash
@@ -273,6 +279,7 @@ symlinks) are rejected; the default (`true`) allows absolute paths anywhere the
 | `shell` | `command`*, `workdir`, `timeout` (ms, default 120000), `background` (false) | Foreground: runs `shell_bin -c`, whole process group killed on timeout; returns `exit_code`, `stdout_stderr`, `timed_out`, `duration_ms`, `log_path`. Inline output capped at `max_output_bytes` (50 KiB) with a truncation note; full output in `<log_dir>/<job_id>.log`. Background: returns `{job_id, pid, log_path, status:"running"}` immediately. |
 | `shell_output` | `job_id`*, `offset`, `limit` | Job `status` (`running`\|`exited`), `exit_code` when finished, paginated output. |
 | `shell_kill` | `job_id`*, `signal` (`TERM` default, or `KILL`) | Signals the job's process group. |
+| `install_toolchain` | `name`* (`go`\|`node`\|`rust`) | Runs that toolchain's installer script (`/usr/local/lib/sandboxd/installers/install-<name>.sh`) as a background job and waits for it (collects the log tail in the result). Installs into `/home/agent` on already-configured PATH dirs, so the runtime is immediately usable by `code_run`/shells and persists on the home volume. Idempotent: reports `already_installed` when present; only one install runs at a time. Timeouts: 10 min (go/node), 15 min (rust). |
 
 Background jobs are terminated when the daemon shuts down.
 
@@ -282,10 +289,16 @@ Background jobs are terminated when the daemon shuts down.
 |---|---|---|
 | `code_run` | `language`* (`python`\|`node`\|`go`\|`rust`\|`bash`), `code`*, `workdir`, `timeout` (ms, default 60000) | Writes the snippet to an isolated temp dir, runs it (`python3`, `node`, `go run`, `rustc`+run, `bash`), cleans up, returns `stdout`, `stderr`, `exit_code`, `duration_ms`. Languages whose runtime isn't in `tools.code.runtimes` are rejected. |
 
-In the Docker image, all five runtimes are preinstalled: Python 3.11
-(+ pip/uv), Node 22 (+ npm/npx/corepack), Go 1.25, Rust (rustc/cargo), and Bash —
-plus common CLI tools (`git`, `ripgrep`, `jq`, `vim`, `htop`, `sqlite3`, `tree`,
-`make`/gcc via `build-essential`, and more; see the Dockerfile for the full list).
+In the Docker image, Python 3.11 (+ pip/uv) and Bash are preinstalled, plus
+common CLI tools (`git`, `ripgrep`, `jq`, `htop`, `sqlite3`, `tree`,
+`make`/gcc via `build-essential`, and more; see the Dockerfile for the full
+list). Go 1.25, Node 22 (+ npm/npx/corepack), and Rust (rustc/cargo) are
+**installed on demand** — baking them in cost ~1GB of image — via the
+`install_toolchain` tool (below) or the `install-go` / `install-node` /
+`install-rust` commands in a shell. Installs land under `/home/agent`, so
+they persist on the home volume across container recreations. Until a
+toolchain is installed, `code_run` for that language reports the runtime as
+not found.
 
 ---
 
@@ -376,8 +389,9 @@ the socket never kills the shell.
 
 The daemon runs as the non-root `agent` user, with user-space toolchain paths
 preconfigured (`NPM_CONFIG_PREFIX`, `PIP_USER=1`, `PIP_BREAK_SYSTEM_PACKAGES=1`,
-`UV_CACHE_DIR`, `GOPATH`, `CARGO_HOME` under `/home/agent`; `RUSTUP_HOME` points
-at the preinstalled Rust toolchain). Through the `shell` tool / terminal:
+`UV_CACHE_DIR`, `GOPATH`, `CARGO_HOME`, `RUSTUP_HOME` under `/home/agent`).
+Go, Node, and Rust are installed on demand (see below) into those same
+directories, which are already on `PATH`. Through the `shell` tool / terminal:
 
 ```bash
 # OS packages — passwordless sudo is limited to apt-get/apt/dpkg only
@@ -391,12 +405,35 @@ pip install <package>
 python3 -m venv /workspace/.venv && /workspace/.venv/bin/pip install <package>
 uv pip install --system <package>        # or uv for fast project management
 
-# Node (global prefix) and Go binaries
+# Node (global prefix) and Go binaries (after installing the toolchains, below)
 npm install -g <package>
 go install <package>@latest
 ```
 
 `sudo` anything else deliberately fails (`sudo: a password is required`).
+Apt options are intentionally unrestrictive (package installation needs
+them) — that makes passwordless `sudo apt-get …` effectively root-equivalent
+*inside* the container, by design for this disposable sandbox. The host
+boundary is the container itself (loopback-only port, named volumes, no
+host mounts, no Docker socket); see Security notes.
+
+### Language toolchains on demand
+
+Go, Node, and Rust are not baked into the image (that cost ~1GB). Install
+any of them when needed, either through the MCP `install_toolchain` tool
+(`{"name": "go"}`) or directly in a shell/terminal:
+
+```bash
+install-go        # Go 1.25 tarball -> ~/.local/go (+ wrappers in ~/go/bin)
+install-node      # Node 22 tarball -> ~/.local/node (+ links in ~/.npm-global/bin)
+install-rust      # rustup, minimal profile -> ~/.cargo + ~/.rustup
+```
+
+Each assumes `curl` over HTTPS works and installs only under `$HOME`:
+idempotent (re-running reports the existing version), and `FORCE=1
+install-go` reinstalls/upgrades. In Docker these land on the persistent
+`/home/agent` volume. Bump `GO_VERSION` / `NODE_VERSION` at the top of the
+scripts (in `docker/installers/`) to change the pinned versions.
 
 ### Git credentials
 
@@ -434,7 +471,16 @@ git host, and use `git@github.com:owner/repo.git` remotes.
   and set `allow_external_paths: false` to confine file tools to the workspace.
 - Container hardening: the daemon runs as `agent` (UID 1000); the binary at
   `/usr/local/bin/sandboxd` is root-owned (0755) so the agent can't overwrite
-  it; sudo is restricted to `apt-get`/`apt`/`dpkg`.
+  it with plain writes; sudo is restricted to the `apt-get`/`apt`/`dpkg`
+  binaries so the agent can install OS packages. Be aware that apt options
+  make that effectively passwordless root *inside* the container — intended
+  for this temporary sandbox, whose host boundary is the container itself:
+  loopback-only port publish, named volumes (no host bind mounts by
+  default), no Docker socket, and a `pids_limit` in Compose. `cap_drop:
+  [ALL]` / `no-new-privileges` are deliberately not used — they break the
+  setuid sudo that apt installs need (verified). For stronger host
+  isolation, run Docker rootless or with `userns-remap` so container root
+  (reachable via sudo) is not host root.
 
 ---
 
@@ -446,7 +492,7 @@ git host, and use `git@github.com:owner/repo.git` remotes.
 | `401` from `/mcp` or APIs | Header must be `Authorization: Bearer <key>` exactly; check for stray quotes/whitespace. For the UI, log out/in again to refresh the cookie. |
 | `404` on `/ui/` | The web UI is disabled — set `SANDBOX_TOOLS_WEB_UI_ENABLED=true` (default) and restart. |
 | MCP call fails after initialize | You must send `Mcp-Session-Id` (from the initialize response headers) on every following request, starting with `notifications/initialized`. |
-| `code_run`: “runtime not found” | That toolchain isn't installed/enabled. Check `tools.code.runtimes` and install it (see *Installing packages*). |
+| `code_run`: “runtime not found” | Go/Node/Rust aren't baked into the image — install them with the `install_toolchain` MCP tool or `install-go`/`install-node`/`install-rust` in a shell (see *Language toolchains on demand*). Also check `tools.code.runtimes` includes the language. |
 | `shell`: truncated output | Inline output is capped (50 KiB default); the full log is at the returned `log_path` under `log_dir` (`/tmp/sandboxd-logs` in Docker — ephemeral unless you mount a volume there). |
 | Port already in use | Publish a different host port (`-p 127.0.0.1:18080:8080`) or stop the conflicting process. |
 | Windows curl JSON errors | PowerShell mangles inline JSON — save the payload to a file and pass `--data @file.json`. |

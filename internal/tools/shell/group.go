@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -41,6 +42,9 @@ type Options struct {
 	// for every command (read live, so web UI changes apply immediately).
 	// Nil means inherit the daemon's PATH unchanged.
 	PathStore *agentenv.Store
+	// ScriptsDir holds the toolchain installer scripts run by the
+	// install_toolchain tool. Empty means DefaultScriptsDir.
+	ScriptsDir string
 }
 
 // Group implements mcpserver.ToolGroup for shell command execution.
@@ -50,7 +54,11 @@ type Group struct {
 	defaultTimeout time.Duration
 	maxOutputBytes int
 	pathStore      *agentenv.Store
+	scriptsDir     string
 	jobs           *Manager
+	// installMu serializes install_toolchain runs so two installs
+	// cannot race on the same toolchain prefix.
+	installMu sync.Mutex
 }
 
 // environ returns the environment for a spawned shell: the daemon's
@@ -80,12 +88,17 @@ func NewGroup(opts Options) *Group {
 	if opts.MaxOutputBytes <= 0 {
 		opts.MaxOutputBytes = DefaultMaxOutputBytes
 	}
+	scriptsDir := strings.TrimSpace(opts.ScriptsDir)
+	if scriptsDir == "" {
+		scriptsDir = DefaultScriptsDir
+	}
 	return &Group{
 		workspaceDir:   opts.WorkspaceDir,
 		shellBin:       opts.ShellBin,
 		defaultTimeout: opts.DefaultTimeout,
 		maxOutputBytes: opts.MaxOutputBytes,
 		pathStore:      opts.PathStore,
+		scriptsDir:     scriptsDir,
 		jobs:           NewManager(opts.LogDir, opts.PathStore),
 	}
 }
@@ -149,6 +162,18 @@ func (g *Group) Register(s *mcp.Server) error {
   "required": ["job_id"]
 }`,
 	), toolHandler(g.shellKill))
+
+	s.AddTool(toolDefinition(
+		"install_toolchain",
+		"Install an on-demand language toolchain (go, node, or rust) by running its installer script. Python 3 and bash are preinstalled; this adds the rest. The install runs under the agent's home directory, so it persists across container recreations, and is idempotent — calling it when the toolchain is already present reports already_installed. It can take several minutes (rust the longest); only one install runs at a time. Afterwards the runtime is usable via code_run and new shells.",
+		`{
+  "type": "object",
+  "properties": {
+    "name": {"type": "string", "enum": ["go", "node", "rust"], "description": "The toolchain to install."}
+  },
+  "required": ["name"]
+}`,
+	), toolHandler(g.installToolchain))
 
 	return nil
 }

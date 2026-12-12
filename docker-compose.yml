@@ -1,9 +1,11 @@
 # sandboxd — one-command run:  docker compose up --build -d
+# Remote access via Cloudflare Tunnel (opt-in profile):
+#   docker compose --profile tunnel up --build -d
 #
-# Set a real secret before real use, e.g.:
+# SANDBOX_API_KEY is REQUIRED (no default — a known placeholder key
+# must never protect a tunnel-published sandbox). Set a long random
+# secret, e.g. in the local .env file (gitignored) or:
 #   SANDBOX_API_KEY=$(openssl rand -hex 32) docker compose up --build -d
-# (Compose also reads a local .env file next to this file — .env is gitignored.)
-# The default below is a clearly-marked development placeholder.
 
 services:
   sandboxd:
@@ -13,11 +15,18 @@ services:
     image: sandboxd:latest
     container_name: sandboxd
     restart: unless-stopped
+    # Host protection for a temporary sandbox: bound fork bombs.
+    # (No cap_drop/no-new-privileges: both break the setuid sudo the
+    # agent uses for apt installs. The boundary here is the container
+    # itself — loopback-only port + named volumes, no host mounts,
+    # no docker socket. For stronger isolation run Docker rootless
+    # or with userns-remap so container root ≠ host root.)
+    pids_limit: 1024
     ports:
       # Loopback-only by default: reach the UI/MCP from this host only.
       - "127.0.0.1:8080:8080"
     environment:
-      SANDBOX_API_KEY: "${SANDBOX_API_KEY:-dev-change-me-change-before-real-use}"
+      SANDBOX_API_KEY: "${SANDBOX_API_KEY:?SANDBOX_API_KEY must be set (long random secret; see .env)}"
       # Config file mounted below; env overrides (above) still win over YAML.
       SANDBOX_CONFIG: /etc/sandboxd/config.yaml
     volumes:
@@ -41,9 +50,16 @@ services:
 
   tunnel:
     container_name: cloudflare-tunnel
-    image: cloudflare/cloudflared:latest
+    # Pinned (bump deliberately); opt-in via --profile tunnel so a
+    # plain `docker compose up` stays loopback-only and never
+    # crash-loops on an unset token.
+    image: cloudflare/cloudflared:2024.10.1
+    profiles: ["tunnel"]
     restart: unless-stopped
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    environment:
+      # Via env, not a command argument (args are visible in ps/inspect).
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+    command: tunnel --no-autoupdate run
     networks:
       - sandbox-network
 
