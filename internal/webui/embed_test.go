@@ -68,8 +68,8 @@ func TestStaticIndexServedAtUI(t *testing.T) {
 		t.Fatalf("GET /ui/ Content-Type = %q, want text/html", ct)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `id="app"`) || !strings.Contains(body, "/ui/assets/") {
-		t.Fatalf("GET /ui/ body missing app mount or asset refs: %.200q", body)
+	if !strings.Contains(body, `data-sveltekit-preload-data`) || !strings.Contains(body, "/ui/_app/immutable/") {
+		t.Fatalf("GET /ui/ body missing SvelteKit mount or asset refs: %.200q", body)
 	}
 
 	// /ui (ServeMux clean redirect to /ui/) also lands on the index.
@@ -122,11 +122,11 @@ func TestStaticSPAFallbackAndMissingAsset(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Fatalf("SPA fallback Content-Type = %q, want text/html", ct)
 	}
-	if !strings.Contains(rec.Body.String(), `id="app"`) {
+	if !strings.Contains(rec.Body.String(), `data-sveltekit-preload-data`) {
 		t.Fatalf("SPA fallback body is not index.html: %.200q", rec.Body.String())
 	}
 
-	rec = staticRequest(t, handler, "/ui/assets/does-not-exist.js")
+	rec = staticRequest(t, handler, "/ui/_app/immutable/does-not-exist.js")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GET missing asset status = %d, want 404", rec.Code)
 	}

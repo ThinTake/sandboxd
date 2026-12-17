@@ -4,6 +4,7 @@ package terminal
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -74,6 +75,21 @@ func (p *unixProcess) Wait() error {
 }
 
 func (p *unixProcess) ExitCode() int { return p.exitCode }
+
+// LiveCwd reads the shell's current directory from /proc (Linux). Other
+// Unixes have no /proc, so readlink fails and the caller falls back to the
+// start directory.
+func (p *unixProcess) LiveCwd() string {
+	if p.cmd == nil || p.cmd.Process == nil {
+		return ""
+	}
+	dir, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", p.cmd.Process.Pid))
+	if err != nil {
+		return ""
+	}
+	// A deleted directory reads back with a " (deleted)" suffix.
+	return strings.TrimSuffix(dir, " (deleted)")
+}
 
 // Finish gives the reader a short window to drain the final bytes (the master
 // returns EIO once the last slave fd closes), then closes the master to unblock

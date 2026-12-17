@@ -1,0 +1,869 @@
+import { createRawSnippet, mount, unmount, type Snippet } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
+import {
+  cloneConfig,
+  findTabGroup,
+  removeView,
+  validateConfig,
+  type Id,
+  type LayoutConfig,
+  type TabGroupConfig,
+  type View,
+} from 'horizon-layout';
+import * as monaco from 'monaco-editor/editor/editor.api';
+import {
+  ApiError,
+  downloadFile,
+  listFiles,
+  parentPath,
+  readFile,
+  writeFile,
+} from '#lib/api.js';
+import {
+  baseName,
+  classifyFile,
+  initialLoadPlan,
+  isMarkdownPath,
+  isPathUnderDir,
+  languageForPath,
+  mimeForPath,
+  retargetPathOnRename,
+  type FileKind,
+} from '#lib/fileKind.js';
+import {
+  LAYOUT_OPTIONS,
+  addView,
+  firstActiveViewId,
+  flattenViewIds,
+  sanitizeLayout,
+  splitWithView,
+  type SplitSide,
+} from '#lib/workspace/layout.js';
+import { newId } from '#lib/workspace/ids.js';
+import { clearAllEditorViewStates, clearEditorViewState } from './editorViewState.js';
+import FileView from '#lib/components/workbench/FileView.svelte';
+import type { PersistedWorkspace } from './persistence.js';
+
+export interface FileDocument {
+  id: string;
+  path: string;
+  name: string;
+  kind: FileKind;
+  status: 'loading' | 'ready' | 'error';
+  error: string;
+  oversized: boolean;
+  dirty: boolean;
+  saving: boolean;
+  saveError: string;
+  previewUrl: string | null;
+  size: number;
+  modTime: string;
+  permissions: string;
+  original: string;
+  loadId: number;
+  /** Bumped on every model change so rendered previews can recompute. */
+  revision: number;
+}
+
+export interface TabView {
+  id: string;
+  docId: string;
+  preview?: boolean;
+}
+
+export interface RevealRequest {
+  line?: number;
+  focus: boolean;
+  nonce: number;
+}
+
+interface ViewState {
+  line?: number;
+  focus: boolean;
+  nonce: number;
+}
+
+const noopSnippet = (() => {}) as unknown as Snippet;
+const EMPTY_VIEW: View = { title: '', snippet: noopSnippet };
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+class WorkbenchState {
+  docs = $state<Record<string, FileDocument>>({});
+  tabViews = $state<Record<string, TabView>>({});
+  config = $state<LayoutConfig>({});
+  focusedViewId = $state<string | null>(null);
+  reveals = $state<Record<string, RevealRequest>>({});
+  pendingClose = $state<{ viewId: string; docId: string } | null>(null);
+  restored = $state(false);
+
+  readonly views = new SvelteMap<Id, View>();
+
+  activeDocPath = $derived.by(() => {
+    const view = this.focusedViewId ? this.tabViews[this.focusedViewId] : undefined;
+    if (!view) return null;
+    return this.docs[view.docId]?.path ?? null;
+  });
+
+  readableCount = $derived(Object.keys(this.docs).length);
+
+  #models = new Map<string, monaco.editor.ITextModel>();
+  #contentSnippets = new Map<string, Snippet>();
+  #closeSnippets = new Map<string, Snippet<[Id]>>();
+  #closeButtons = new Map<string, Element>();
+  #nextLoadId = 1;
+  #revealNonce = 0;
+  #saving = new Map<string, Promise<boolean>>();
+
+  getModel(docId: string): monaco.editor.ITextModel | null {
+    return this.#models.get(docId) ?? null;
+  }
+
+  docForView(viewId: string): FileDocument | null {
+    const view = this.tabViews[viewId];
+    return view ? (this.docs[view.docId] ?? null) : null;
+  }
+
+  docByPath(path: string): FileDocument | undefined {
+    return Object.values(this.docs).find((d) => d.path === path);
+  }
+
+  viewsForDoc(docId: string): string[] {
+    return Object.values(this.tabViews)
+      .filter((v) => v.docId === docId)
+      .map((v) => v.id);
+  }
+
+  // --- Horizon view descriptors -------------------------------------------
+
+  #titleFor(doc: FileDocument, preview = false): string {
+    if (preview) return `${doc.name} Preview`;
+    return `${doc.dirty ? '● ' : ''}${doc.name}`;
+  }
+
+  #contentSnippet(viewId: string): Snippet {
+    let snippet = this.#contentSnippets.get(viewId);
+    if (snippet) return snippet;
+    snippet = createRawSnippet(() => ({
+      render: () => '<div class="flex h-full min-h-0 w-full flex-col"></div>',
+      setup: (element) => {
+        const instance = mount(FileView, { target: element, props: { viewId } });
+        return () => unmount(instance);
+      },
+    }));
+    this.#contentSnippets.set(viewId, snippet);
+    return snippet;
+  }
+
+  #closeSnippet(viewId: string): Snippet<[Id]> {
+    let snippet = this.#closeSnippets.get(viewId);
+    if (snippet) return snippet;
+    snippet = createRawSnippet<[Id]>(() => {
+      const escapeAttr = (text: string) =>
+        text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const label = () => {
+        const doc = this.docForView(viewId);
+        const name = doc?.name ?? 'tab';
+        return this.tabViews[viewId]?.preview ? `Close ${name} Preview` : `Close ${name}`;
+      };
+      return {
+        render: () => {
+          const text = escapeAttr(label());
+          return (
+            `<button type="button" class="tab-close-btn" title="${text}" aria-label="${text}">` +
+            '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>' +
+            '</button>'
+          );
+        },
+        setup: (element) => {
+          this.#closeButtons.set(viewId, element);
+          const onClick = (event: Event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            this.tryCloseView(viewId);
+          };
+          element.addEventListener('click', onClick);
+          return () => {
+            element.removeEventListener('click', onClick);
+            if (this.#closeButtons.get(viewId) === element) this.#closeButtons.delete(viewId);
+          };
+        },
+      };
+    });
+    this.#closeSnippets.set(viewId, snippet);
+    return snippet;
+  }
+
+  #syncCloseLabel(viewId: string, doc: FileDocument) {
+    const element = this.#closeButtons.get(viewId);
+    if (!element) return;
+    const label = this.tabViews[viewId]?.preview
+      ? `Close ${doc.name} Preview`
+      : `Close ${doc.name}`;
+    element.setAttribute('title', label);
+    element.setAttribute('aria-label', label);
+  }
+
+  #installView(viewId: string, doc: FileDocument) {
+    const close = this.#closeSnippet(viewId);
+    this.views.set(viewId, {
+      title: this.#titleFor(doc, !!this.tabViews[viewId]?.preview),
+      snippet: this.#contentSnippet(viewId),
+      tabControls: [close],
+    });
+    this.#syncCloseLabel(viewId, doc);
+  }
+
+  refreshViews(docId: string) {
+    const doc = this.docs[docId];
+    if (!doc) return;
+    for (const viewId of this.viewsForDoc(docId)) {
+      const existing = this.views.get(viewId);
+      if (!existing) continue;
+      const title = this.#titleFor(doc, !!this.tabViews[viewId]?.preview);
+      this.views.set(viewId, { ...existing, title });
+      this.#syncCloseLabel(viewId, doc);
+    }
+  }
+
+  // --- Layout validation / commits ----------------------------------------
+
+  #cloneConfig(): LayoutConfig {
+    const candidate = cloneConfig($state.snapshot(this.config));
+    candidate.floating = undefined;
+    candidate.popouts = undefined;
+    return candidate;
+  }
+
+  #validate(candidate: LayoutConfig, extraIds: string[] = []): boolean {
+    const probe = new SvelteMap<Id, View>(this.views);
+    for (const id of extraIds) probe.set(id, EMPTY_VIEW);
+    try {
+      validateConfig(candidate, probe, LAYOUT_OPTIONS);
+      return true;
+    } catch (err) {
+      console.error('sandboxd: invalid editor layout:', errorText(err));
+      return false;
+    }
+  }
+
+  // --- Documents ------------------------------------------------------------
+
+  #createDocRecord(path: string): FileDocument {
+    const id = newId('doc');
+    const doc: FileDocument = {
+      id,
+      path,
+      name: baseName(path),
+      kind: classifyFile(path, false),
+      status: 'loading',
+      error: '',
+      oversized: false,
+      dirty: false,
+      saving: false,
+      saveError: '',
+      previewUrl: null,
+      size: 0,
+      modTime: '',
+      permissions: '',
+      original: '',
+      loadId: 0,
+      revision: 0,
+    };
+    this.docs[id] = doc;
+    return this.docs[id];
+  }
+
+  #ensureModel(docId: string, path: string, content: string) {
+    const old = this.#models.get(docId);
+    if (old) old.dispose();
+    const model = monaco.editor.createModel(
+      content,
+      languageForPath(path),
+      monaco.Uri.parse(`inmemory://sandboxd/${encodeURIComponent(docId)}`),
+    );
+    this.#models.set(docId, model);
+    const initial = this.docs[docId];
+    if (initial) initial.revision += 1;
+    model.onDidChangeContent(() => {
+      const doc = this.docs[docId];
+      if (!doc) return;
+      doc.revision += 1;
+      const dirty = model.getValue() !== doc.original;
+      if (doc.dirty !== dirty) {
+        doc.dirty = dirty;
+        this.refreshViews(docId);
+      }
+    });
+  }
+
+  async #enrich(docId: string, loadId: number, path: string, includeSize: boolean) {
+    try {
+      const listing = await listFiles(parentPath(path));
+      const doc = this.docs[docId];
+      if (!doc || doc.loadId !== loadId) return;
+      const entry = listing.entries.find((e) => e.name === baseName(path));
+      if (!entry) return;
+      if (includeSize) doc.size = entry.size;
+      doc.modTime = entry.mod_time;
+      doc.permissions = entry.permissions;
+    } catch {
+      // Metadata enrichment is best-effort; previews/info still render.
+    }
+  }
+
+  async loadDocument(docId: string): Promise<void> {
+    const doc = this.docs[docId];
+    if (!doc) return;
+    const loadId = this.#nextLoadId++;
+    doc.loadId = loadId;
+    doc.status = 'loading';
+    doc.error = '';
+    doc.oversized = false;
+    const requested = doc.path;
+    const current = () => {
+      const d = this.docs[docId];
+      return d && d.loadId === loadId ? d : null;
+    };
+
+    if (initialLoadPlan(requested) === 'preview') {
+      doc.kind = classifyFile(requested, false);
+      const enrichment = this.#enrich(docId, loadId, requested, false);
+      try {
+        const blob = await downloadFile(requested);
+        const cur = current();
+        if (!cur) return;
+        const typed = new Blob([await blob.arrayBuffer()], { type: mimeForPath(requested) });
+        if (!current()) return;
+        if (cur.previewUrl) URL.revokeObjectURL(cur.previewUrl);
+        cur.previewUrl = URL.createObjectURL(typed);
+        cur.size = blob.size;
+        cur.status = 'ready';
+        await enrichment;
+      } catch (err) {
+        await enrichment;
+        const cur = current();
+        if (cur) {
+          cur.status = 'error';
+          cur.error = errorText(err);
+        }
+      }
+      return;
+    }
+
+    try {
+      const data = await readFile(requested);
+      const cur = current();
+      if (!cur) return;
+      cur.kind = classifyFile(requested, data.binary);
+      cur.size = data.size;
+      cur.modTime = data.mod_time;
+      cur.permissions = data.permissions;
+      if (cur.kind === 'edit') {
+        cur.original = data.content;
+        this.#ensureModel(docId, requested, data.content);
+        cur.status = 'ready';
+        const live = current();
+        if (live) live.dirty = false;
+        this.refreshViews(docId);
+      } else {
+        cur.status = 'ready';
+        this.refreshViews(docId);
+      }
+    } catch (err) {
+      const cur = current();
+      if (!cur) return;
+      if (err instanceof ApiError && initialLoadPlan(requested, err.status) === 'info-on-413') {
+        cur.kind = 'info';
+        cur.oversized = true;
+        cur.error = '';
+        await this.#enrich(docId, loadId, requested, true);
+        const latest = current();
+        if (!latest) return;
+        latest.status = 'ready';
+        this.refreshViews(docId);
+      } else {
+        cur.status = 'error';
+        cur.error = errorText(err);
+      }
+    }
+  }
+
+  async reloadDocument(docId: string): Promise<void> {
+    const doc = this.docs[docId];
+    if (!doc) return;
+    if (doc.previewUrl) {
+      URL.revokeObjectURL(doc.previewUrl);
+      doc.previewUrl = null;
+    }
+    await this.loadDocument(docId);
+  }
+
+  async saveDocument(docId: string): Promise<boolean> {
+    const existing = this.#saving.get(docId);
+    if (existing) return existing;
+    const doc = this.docs[docId];
+    const model = this.#models.get(docId);
+    if (!doc || !model || doc.kind !== 'edit') return true;
+
+    const run = (async () => {
+      const content = model.getValue();
+      doc.saving = true;
+      doc.saveError = '';
+      try {
+        await writeFile(doc.path, content);
+        const cur = this.docs[docId];
+        if (!cur) return true;
+        cur.original = content;
+        cur.dirty = model.getValue() !== cur.original;
+        this.refreshViews(docId);
+        return true;
+      } catch (err) {
+        doc.saveError = errorText(err);
+        return false;
+      } finally {
+        const cur = this.docs[docId];
+        if (cur) cur.saving = false;
+      }
+    })();
+    this.#saving.set(docId, run);
+    try {
+      return await run;
+    } finally {
+      this.#saving.delete(docId);
+    }
+  }
+
+  // --- Opening / activating / splitting -----------------------------------
+
+  #reveal(viewId: string, line: number | undefined, focus: boolean) {
+    this.#revealNonce += 1;
+    this.reveals = {
+      ...this.reveals,
+      [viewId]: { line, focus, nonce: this.#revealNonce },
+    };
+  }
+
+  clearReveal(viewId: string, nonce: number) {
+    const current = this.reveals[viewId];
+    if (!current || current.nonce !== nonce) return;
+    const next = { ...this.reveals };
+    delete next[viewId];
+    this.reveals = next;
+  }
+
+  #insertSplit(
+    candidate: LayoutConfig,
+    viewId: string,
+    side: SplitSide,
+    sourceViewId?: string | null,
+  ): boolean {
+    const source =
+      sourceViewId && findTabGroup(candidate, sourceViewId)
+        ? sourceViewId
+        : this.focusedViewId && findTabGroup(candidate, this.focusedViewId)
+          ? this.focusedViewId
+          : firstActiveViewId(candidate);
+    return !!source && splitWithView(candidate, source, viewId, side);
+  }
+
+  #createView(
+    docId: string,
+    side: SplitSide | null,
+    opts: { preview?: boolean; sourceViewId?: string | null } = {},
+  ): string | null {
+    const doc = this.docs[docId];
+    if (!doc) return null;
+    const viewId = newId('view');
+    const preferredTab = opts.sourceViewId ?? this.focusedViewId;
+
+    let candidate = this.#cloneConfig();
+    let splitApplied = side ? this.#insertSplit(candidate, viewId, side, opts.sourceViewId) : false;
+    if (!splitApplied) addView(candidate, viewId, preferredTab);
+    if (!this.#validate(candidate, [viewId])) {
+      if (!splitApplied) return null;
+      // The pane was too narrow/depleted for another split: fall back to a tab.
+      candidate = this.#cloneConfig();
+      addView(candidate, viewId, preferredTab);
+      splitApplied = false;
+      if (!this.#validate(candidate, [viewId])) return null;
+    }
+
+    this.tabViews[viewId] = { id: viewId, docId, ...(opts.preview ? { preview: true } : {}) };
+    this.#installView(viewId, doc);
+    this.config = candidate;
+    this.focusedViewId = viewId;
+    return viewId;
+  }
+
+  #activateView(viewId: string): boolean {
+    const group = findTabGroup(this.config, viewId);
+    if (!group) return false;
+    const index = (group as TabGroupConfig).tabs.indexOf(viewId);
+    if (index >= 0) (group as TabGroupConfig).activeTabIndex = index;
+    this.focusedViewId = viewId;
+    return true;
+  }
+
+  /**
+   * Open a path in the editor. Reuses an existing document + view unless
+   * `side` asks for another view of the same document in a new split.
+   */
+  openFile(
+    path: string,
+    opts: { line?: number; focus?: boolean; side?: boolean | SplitSide } = {},
+  ): string | null {
+    const existing = this.docByPath(path);
+    if (existing) {
+      if (opts.side) {
+        const viewId = this.#createView(existing.id, opts.side === true ? 'right' : opts.side);
+        if (viewId && (opts.line !== undefined || opts.focus)) {
+          this.#reveal(viewId, opts.line, opts.focus ?? true);
+        }
+        return viewId;
+      }
+      const views = this.viewsForDoc(existing.id);
+      const editViews = views.filter((id) => !this.tabViews[id]?.preview);
+      const viewId =
+        (this.focusedViewId && editViews.includes(this.focusedViewId) ? this.focusedViewId : null) ??
+        editViews[0];
+      if (!viewId) return this.#createView(existing.id, null);
+      this.#activateView(viewId);
+      if (opts.line !== undefined || opts.focus) {
+        this.#reveal(viewId, opts.line, opts.focus ?? true);
+      }
+      return viewId;
+    }
+
+    const doc = this.#createDocRecord(path);
+    const side = opts.side ? (opts.side === true ? 'right' : opts.side) : null;
+    const viewId = this.#createView(doc.id, side);
+    if (!viewId) {
+      this.#disposeDoc(doc.id);
+      return null;
+    }
+    if (opts.line !== undefined || opts.focus) {
+      this.#reveal(viewId, opts.line, opts.focus ?? true);
+    }
+    void this.loadDocument(doc.id);
+    return viewId;
+  }
+
+  /** Split the group showing `viewId`, duplicating that view in a new pane. */
+  splitActiveView(viewId: string, side: SplitSide) {
+    const view = this.tabViews[viewId];
+    if (!view) return;
+    const newViewId = this.#createView(view.docId, side, {
+      preview: view.preview,
+      sourceViewId: viewId,
+    });
+    if (newViewId) this.focusedViewId = newViewId;
+  }
+
+  /**
+   * Show a rendered Markdown preview for the document behind `sourceViewId`.
+   * A document has at most one preview view: a second request activates it.
+   * The first preview opens in a split to the right of the source group.
+   */
+  openMarkdownPreview(sourceViewId: string): string | null {
+    const view = this.tabViews[sourceViewId];
+    if (!view) return null;
+    const doc = this.docs[view.docId];
+    if (!doc || doc.kind !== 'edit' || !isMarkdownPath(doc.path)) return null;
+    const existing = Object.values(this.tabViews).find((v) => v.docId === doc.id && v.preview);
+    if (existing) {
+      this.#activateView(existing.id);
+      return existing.id;
+    }
+    return this.#createView(doc.id, 'right', { preview: true, sourceViewId });
+  }
+
+  /** From a Markdown preview tab, switch to (or reopen) its editor view. */
+  openEditorView(sourcePreviewViewId: string): string | null {
+    const source = this.tabViews[sourcePreviewViewId];
+    if (!source) return null;
+    const existing = Object.values(this.tabViews).find((v) => v.docId === source.docId && !v.preview);
+    if (existing) {
+      this.#activateView(existing.id);
+      return existing.id;
+    }
+    return this.#createView(source.docId, null, { sourceViewId: sourcePreviewViewId });
+  }
+
+  /** Focus bookkeeping from EditorArea pointer/focus events. */
+  noteFocusedView(viewId: string, fromTabBar = false) {
+    if (!this.tabViews[viewId]) return;
+    if (!fromTabBar) {
+      this.focusedViewId = viewId;
+      return;
+    }
+    // A tab-bar click keeps the same group; only adopt the group's active view.
+    const group = findTabGroup(this.config, viewId);
+    const active = group?.tabs[group.activeTabIndex];
+    if (active && this.tabViews[active]) this.focusedViewId = active;
+  }
+
+  /** Called from EditorArea after Horizon changed the active tab itself. */
+  noteGroupActiveView(viewId: string) {
+    if (this.tabViews[viewId]) this.focusedViewId = viewId;
+  }
+
+  // --- Closing --------------------------------------------------------------
+
+  hasDirtyDocs(): boolean {
+    return Object.values(this.docs).some((d) => d.kind === 'edit' && d.dirty);
+  }
+
+  dirtyDocsUnder(path: string, isDir: boolean): number {
+    return Object.values(this.docs).filter(
+      (d) =>
+        d.kind === 'edit' &&
+        d.dirty &&
+        (d.path === path || (isDir && isPathUnderDir(d.path, path))),
+    ).length;
+  }
+
+  tryCloseView(viewId: string) {
+    const view = this.tabViews[viewId];
+    if (!view) return;
+    const doc = this.docs[view.docId];
+    const lastView = this.viewsForDoc(view.docId).length <= 1;
+    if (lastView && doc?.kind === 'edit' && doc.dirty) {
+      this.pendingClose = { viewId, docId: view.docId };
+      return;
+    }
+    this.forceCloseView(viewId);
+  }
+
+  cancelPendingClose() {
+    this.pendingClose = null;
+  }
+
+  discardPendingClose() {
+    const pending = this.pendingClose;
+    if (!pending) return;
+    this.pendingClose = null;
+    this.forceCloseView(pending.viewId);
+  }
+
+  async savePendingClose(): Promise<boolean> {
+    const pending = this.pendingClose;
+    if (!pending) return true;
+    const ok = await this.saveDocument(pending.docId);
+    if (!ok) return false;
+    // The dialog may have been cancelled while the save was in flight.
+    if (this.pendingClose?.viewId !== pending.viewId) return true;
+    this.pendingClose = null;
+    this.forceCloseView(pending.viewId);
+    return true;
+  }
+
+  forceCloseView(viewId: string) {
+    const view = this.tabViews[viewId];
+    if (!view) return;
+    const group = findTabGroup(this.config, viewId);
+    const wasFocused = this.focusedViewId === viewId;
+    let neighbor: string | null = null;
+    if (group) {
+      const index = group.tabs.indexOf(viewId);
+      neighbor = group.tabs[index + 1] ?? group.tabs[index - 1] ?? null;
+    }
+
+    const candidate = this.#cloneConfig();
+    removeView(candidate, viewId);
+    if (!this.#validate(candidate)) return;
+
+    this.config = candidate;
+    delete this.tabViews[viewId];
+    this.views.delete(viewId);
+    this.#contentSnippets.delete(viewId);
+    this.#closeSnippets.delete(viewId);
+    clearEditorViewState(viewId);
+    if (this.reveals[viewId]) {
+      const next = { ...this.reveals };
+      delete next[viewId];
+      this.reveals = next;
+    }
+
+    if (this.viewsForDoc(view.docId).length === 0) {
+      this.#disposeDoc(view.docId);
+    }
+    if (wasFocused) {
+      this.focusedViewId =
+        neighbor && this.tabViews[neighbor] ? neighbor : firstActiveViewId(this.config);
+    }
+    if (this.pendingClose?.viewId === viewId) this.pendingClose = null;
+  }
+
+  closeDocsUnder(path: string, isDir: boolean) {
+    const matching = Object.values(this.docs).filter(
+      (d) => d.path === path || (isDir && isPathUnderDir(d.path, path)),
+    );
+    for (const doc of matching) this.forceCloseDoc(doc.id);
+  }
+
+  closeDocsAtPath(path: string) {
+    const matching = Object.values(this.docs).filter((d) => d.path === path);
+    for (const doc of matching) this.forceCloseDoc(doc.id);
+  }
+
+  forceCloseDoc(docId: string) {
+    for (const viewId of this.viewsForDoc(docId)) {
+      this.forceCloseView(viewId);
+    }
+    if (this.docs[docId] && this.viewsForDoc(docId).length === 0) {
+      this.#disposeDoc(docId);
+    }
+  }
+
+  #disposeDoc(docId: string) {
+    const doc = this.docs[docId];
+    const model = this.#models.get(docId);
+    if (model) {
+      model.dispose();
+      this.#models.delete(docId);
+    }
+    if (doc?.previewUrl) URL.revokeObjectURL(doc.previewUrl);
+    delete this.docs[docId];
+  }
+
+  // --- File-manager sync ----------------------------------------------------
+
+  retargetPath(from: string, to: string): boolean {
+    let changed = false;
+    const docs = Object.values(this.docs);
+    for (const doc of docs) {
+      const next = retargetPathOnRename(doc.path, from, to);
+      if (!next) continue;
+      doc.path = next;
+      doc.name = baseName(next);
+      changed = true;
+      const model = this.#models.get(doc.id);
+      if (doc.kind === 'edit' && model) {
+        monaco.editor.setModelLanguage(model, languageForPath(next));
+        this.refreshViews(doc.id);
+      } else {
+        // Previews/info derive their content kind from the path; reload
+        // with the new extension. Keep finished edit models untouched.
+        doc.kind = classifyFile(next, false);
+        if (doc.previewUrl) {
+          URL.revokeObjectURL(doc.previewUrl);
+          doc.previewUrl = null;
+        }
+        void this.loadDocument(doc.id);
+        this.refreshViews(doc.id);
+      }
+    }
+    return changed;
+  }
+
+  // --- Restore / persist / reset -------------------------------------------
+
+  restore(saved: PersistedWorkspace | null) {
+    if (this.restored) return;
+    this.restored = true;
+    if (!saved) return;
+
+    // Documents, deduplicated by path and id.
+    const docIdMap = new Map<string, string>();
+    const seenPaths = new Set<string>();
+    for (const d of saved.docs) {
+      if (!d || typeof d.id !== 'string' || typeof d.path !== 'string') continue;
+      if (!d.id || !d.path || seenPaths.has(d.path) || docIdMap.has(d.id)) continue;
+      seenPaths.add(d.path);
+      const doc = this.#createDocRecord(d.path);
+      if (doc.id !== d.id) {
+        // Preserve the saved id so config/views referencing it stay valid.
+        delete this.docs[doc.id];
+        doc.id = d.id;
+        this.docs[d.id] = doc;
+      }
+      docIdMap.set(d.id, d.id);
+    }
+
+    for (const v of saved.views) {
+      if (!v || typeof v.id !== 'string' || typeof v.docId !== 'string') continue;
+      const doc = this.docs[docIdMap.get(v.docId) ?? ''];
+      if (!doc || !v.id || this.tabViews[v.id]) continue;
+      this.tabViews[v.id] = { id: v.id, docId: doc.id, ...(v.preview ? { preview: true } : {}) };
+      this.#installView(v.id, doc);
+    }
+
+    const viewIds = Object.keys(this.tabViews);
+    let candidate = sanitizeLayout(cloneConfig(saved.layout ?? {}));
+    // Any tab missing from the saved tree gets appended so no restored
+    // document silently disappears.
+    const used = new Set(flattenViewIds(candidate));
+    const missing = viewIds.filter((id) => !used.has(id));
+    const first = candidate.root ? flattenViewIds({ root: candidate.root })[0] : undefined;
+    if (missing.length > 0) {
+      if (candidate.root && first) {
+        const group = findTabGroup(candidate, first);
+        if (group) {
+          group.tabs.push(...missing);
+        }
+      } else {
+        candidate.root = { tabs: missing as [Id, ...Id[]], activeTabIndex: missing.length - 1 };
+      }
+    }
+    if (!this.#validate(candidate)) {
+      candidate = viewIds.length
+        ? { root: { tabs: [...viewIds] as [Id, ...Id[]], activeTabIndex: 0 } }
+        : {};
+      if (!this.#validate(candidate)) candidate = {};
+    }
+
+    this.config = candidate;
+    const savedActive = saved.activeViewId && this.tabViews[saved.activeViewId]
+      ? saved.activeViewId
+      : null;
+    this.focusedViewId = savedActive && findTabGroup(candidate, savedActive)
+      ? savedActive
+      : firstActiveViewId(candidate);
+
+    for (const doc of Object.values(this.docs)) {
+      void this.loadDocument(doc.id);
+    }
+  }
+
+  snapshotForSave() {
+    return {
+      layout: $state.snapshot(this.config) as LayoutConfig,
+      docs: Object.values(this.docs).map((d) => ({ id: d.id, path: d.path })),
+      views: Object.values(this.tabViews).map((v) => ({
+        id: v.id,
+        docId: v.docId,
+        ...(v.preview ? { preview: true } : {}),
+      })),
+      activeViewId: this.focusedViewId,
+    };
+  }
+
+  reset() {
+    for (const viewId of Object.keys(this.tabViews)) {
+      this.views.delete(viewId);
+    }
+    for (const doc of Object.values(this.docs)) {
+      const model = this.#models.get(doc.id);
+      if (model) model.dispose();
+      if (doc.previewUrl) URL.revokeObjectURL(doc.previewUrl);
+    }
+    this.#models.clear();
+    this.#contentSnippets.clear();
+    this.#closeSnippets.clear();
+    this.#closeButtons.clear();
+    this.#saving.clear();
+    clearAllEditorViewStates();
+    this.docs = {};
+    this.tabViews = {};
+    this.config = {};
+    this.focusedViewId = null;
+    this.reveals = {};
+    this.pendingClose = null;
+    this.restored = false;
+  }
+}
+
+export const workbench = new WorkbenchState();

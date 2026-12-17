@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 
-# Stage 1: build the Svelte frontend. Vite is configured (web/vite.config.ts)
-# to emit into ../internal/webui/dist relative to the web/ directory, which
-# is where the Go embed in internal/webui/embed.go expects the bundle.
-FROM node:22-slim AS web-builder
+# Stage 1: build the SvelteKit frontend. vite.config.ts configures the static
+# adapter (SPA fallback index.html, base /ui) to emit ../internal/webui/dist
+# relative to web/, where the Go embed in internal/webui/embed.go expects it.
+FROM node:24-slim AS web-builder
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci

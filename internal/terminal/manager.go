@@ -375,11 +375,20 @@ func (s *Session) run() {
 func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Report the shell's live directory while it runs so relative paths
+	// printed after a `cd` resolve where the user actually is; s.Cwd (the
+	// start directory) is the fallback everywhere else.
+	cwd := s.Cwd
+	if s.status == StatusRunning && s.proc != nil {
+		if live := s.proc.LiveCwd(); live != "" {
+			cwd = live
+		}
+	}
 	info := Info{
 		ID:        s.ID,
 		Title:     s.title,
 		CreatedAt: s.CreatedAt,
-		Cwd:       s.Cwd,
+		Cwd:       cwd,
 		Status:    s.status,
 		Cols:      s.cols,
 		Rows:      s.rows,

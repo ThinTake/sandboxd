@@ -1,0 +1,270 @@
+<script lang="ts">
+  import { Alert, AlertDescription, AlertTitle } from '#lib/components/ui/alert/index.js';
+  import { Badge } from '#lib/components/ui/badge/index.js';
+  import { Button } from '#lib/components/ui/button/index.js';
+  import { Spinner } from '#lib/components/ui/spinner/index.js';
+  import DownloadIcon from '@lucide/svelte/icons/download';
+  import EyeIcon from '@lucide/svelte/icons/eye';
+  import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
+  import SaveIcon from '@lucide/svelte/icons/save';
+  import SquarePenIcon from '@lucide/svelte/icons/square-pen';
+  import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
+  import EditorSurface from './EditorSurface.svelte';
+  import MarkdownPreview from './MarkdownPreview.svelte';
+  import { downloadFile } from '#lib/api.js';
+  import { extensionOf, formatSize, isMarkdownPath } from '#lib/fileKind.js';
+  import { workbench, type FileDocument } from '#lib/state/workbench.svelte.js';
+
+  let { viewId }: { viewId: string } = $props();
+
+  const doc = $derived(workbench.docForView(viewId));
+  const isPreviewTab = $derived(!!workbench.tabViews[viewId]?.preview);
+  const markdownFile = $derived(!!doc && isMarkdownPath(doc.path));
+  let downloadError = $state('');
+  let downloading = $state(false);
+
+  function kindLabel(doc: FileDocument): string {
+    switch (doc.kind) {
+      case 'preview-image':
+        return 'image';
+      case 'preview-pdf':
+        return 'PDF';
+      case 'preview-video':
+        return 'video';
+      case 'preview-audio':
+        return 'audio';
+      case 'edit':
+        return 'text';
+      default:
+        return doc.oversized ? 'too large' : 'binary';
+    }
+  }
+
+  async function download(doc: FileDocument) {
+    downloading = true;
+    downloadError = '';
+    try {
+      const blob = await downloadFile(doc.path);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = doc.name;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      downloadError = err instanceof Error ? err.message : String(err);
+    } finally {
+      downloading = false;
+    }
+  }
+
+  function retry(doc: FileDocument) {
+    void workbench.reloadDocument(doc.id);
+  }
+</script>
+
+{#if doc}
+  <div
+    class="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background"
+    data-view-id={viewId}
+  >
+    <div
+      class="flex h-8 shrink-0 items-center gap-2 border-b border-border/70 bg-background px-2.5 text-xs"
+    >
+      <span class="min-w-0 flex-1 truncate font-medium text-foreground" title={doc.path}>
+        {doc.path}
+      </span>
+      {#if isPreviewTab}
+        <Badge variant="secondary" class="shrink-0 px-1.5 py-0 text-[10px] font-normal">
+          Markdown Preview
+        </Badge>
+      {:else}
+        <Badge variant="outline" class="hidden shrink-0 px-1.5 py-0 text-[10px] font-normal sm:inline-flex">
+          {kindLabel(doc)}
+        </Badge>
+      {/if}
+      <div class="flex shrink-0 items-center gap-1">
+        {#if isPreviewTab}
+          {#if doc.dirty}
+            <span class="hidden text-[11px] text-muted-foreground sm:inline">Unsaved changes</span>
+          {/if}
+          <Button
+            size="xs"
+            variant="secondary"
+            title="Open this document in the editor"
+            onclick={() => workbench.openEditorView(viewId)}
+          >
+            <SquarePenIcon data-icon="inline-start" />
+            Edit
+          </Button>
+        {:else if doc.kind === 'edit' && doc.status === 'ready'}
+          {#if doc.dirty && !doc.saving}
+            <span class="hidden text-[11px] text-muted-foreground sm:inline">Unsaved</span>
+          {/if}
+          <Button
+            size="xs"
+            variant="secondary"
+            disabled={!doc.dirty || doc.saving}
+            onclick={() => void workbench.saveDocument(doc.id)}
+          >
+            {#if doc.saving}
+              <Spinner data-icon="inline-start" />
+            {:else}
+              <SaveIcon data-icon="inline-start" />
+            {/if}
+            Save
+          </Button>
+          {#if markdownFile}
+            <Button
+              size="xs"
+              variant="outline"
+              title="Show rendered Markdown preview in a split tab"
+              onclick={() => workbench.openMarkdownPreview(viewId)}
+            >
+              <EyeIcon data-icon="inline-start" />
+              Preview
+            </Button>
+          {/if}
+        {/if}
+        {#if doc.status !== 'loading'}
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Download {doc.name}"
+            title="Download"
+            disabled={downloading}
+            onclick={() => void download(doc)}
+          >
+            <DownloadIcon />
+          </Button>
+        {/if}
+      </div>
+    </div>
+
+    {#if doc.saveError}
+      <Alert variant="destructive" class="rounded-none border-x-0 border-t-0 px-3 py-2">
+        <TriangleAlertIcon />
+        <AlertTitle>Could not save {doc.name}</AlertTitle>
+        <AlertDescription>{doc.saveError}</AlertDescription>
+      </Alert>
+    {/if}
+    {#if downloadError}
+      <Alert variant="destructive" class="rounded-none border-x-0 border-t-0 px-3 py-2">
+        <TriangleAlertIcon />
+        <AlertTitle>Download failed</AlertTitle>
+        <AlertDescription>{downloadError}</AlertDescription>
+      </Alert>
+    {/if}
+
+    <div class="relative min-h-0 flex-1 overflow-hidden">
+      {#if doc.status === 'loading'}
+        <div class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Spinner />
+          Loading {doc.name}…
+        </div>
+      {:else if doc.status === 'error'}
+        <div class="flex h-full items-center justify-center p-6">
+          <Alert variant="destructive" class="max-w-lg">
+            <TriangleAlertIcon />
+            <AlertTitle>Could not load {doc.name}</AlertTitle>
+            <AlertDescription>
+              <p class="break-words">{doc.error || 'The file could not be read.'}</p>
+              <Button size="sm" variant="outline" class="mt-3" onclick={() => retry(doc)}>
+                <RotateCcwIcon data-icon="inline-start" />
+                Retry
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </div>
+      {:else if isPreviewTab}
+        {#if doc.kind === 'edit' && markdownFile}
+          <MarkdownPreview docId={doc.id} />
+        {:else}
+          <div class="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+            <p>Preview is only available for Markdown files.</p>
+            <Button size="sm" variant="secondary" onclick={() => workbench.openEditorView(viewId)}>
+              <SquarePenIcon data-icon="inline-start" />
+              Open Editor
+            </Button>
+          </div>
+        {/if}
+      {:else if doc.kind === 'edit'}
+        <EditorSurface {viewId} docId={doc.id} />
+      {:else if doc.kind === 'preview-image'}
+        <div class="flex h-full items-center justify-center overflow-auto bg-muted/20 p-4">
+          {#if doc.previewUrl}
+            <img
+              src={doc.previewUrl}
+              alt={doc.path}
+              class="max-h-full max-w-full object-contain shadow-sm"
+            />
+          {/if}
+        </div>
+      {:else if doc.kind === 'preview-pdf'}
+        <div class="h-full w-full bg-muted/20">
+          {#if doc.previewUrl}
+            <iframe src={doc.previewUrl} title={doc.path} class="h-full w-full border-0"></iframe>
+          {/if}
+        </div>
+      {:else if doc.kind === 'preview-video'}
+        <div class="flex h-full items-center justify-center bg-black/60 p-4">
+          {#if doc.previewUrl}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video src={doc.previewUrl} controls preload="metadata" class="max-h-full max-w-full">
+              Your browser does not support video playback.
+            </video>
+          {/if}
+        </div>
+      {:else if doc.kind === 'preview-audio'}
+        <div class="flex h-full items-center justify-center bg-muted/20 p-6">
+          {#if doc.previewUrl}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <audio src={doc.previewUrl} controls preload="metadata" class="w-full max-w-md">
+              Your browser does not support audio playback.
+            </audio>
+          {/if}
+        </div>
+      {:else}
+        <div class="h-full overflow-auto p-5">
+          <div class="mx-auto max-w-xl rounded-lg border border-border/70 bg-card/60 p-5">
+            <h3 class="truncate text-sm font-semibold" title={doc.path}>{doc.name}</h3>
+            <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
+              {#if doc.oversized}
+                This file is over 10 MiB, so it is not opened inline. Use Download to save it.
+              {:else}
+                Binary file — no inline preview is available. Use Download to save it.
+              {/if}
+            </p>
+            <dl class="mt-4 grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-2 text-xs">
+              <dt class="text-muted-foreground">Path</dt>
+              <dd class="break-all font-mono text-[11px]">{doc.path}</dd>
+              <dt class="text-muted-foreground">Size</dt>
+              <dd>{formatSize(doc.size)} ({doc.size} bytes)</dd>
+              <dt class="text-muted-foreground">Modified</dt>
+              <dd>{doc.modTime ? new Date(doc.modTime).toLocaleString() : '—'}</dd>
+              <dt class="text-muted-foreground">Permissions</dt>
+              <dd class="font-mono text-[11px]">{doc.permissions || '—'}</dd>
+              <dt class="text-muted-foreground">Type</dt>
+              <dd>
+                {#if extensionOf(doc.path)}
+                  .{extensionOf(doc.path)}
+                  {doc.oversized ? '' : ' (binary)'}
+                {:else}
+                  {doc.oversized ? 'no extension' : 'binary (no extension)'}
+                {/if}
+              </dd>
+            </dl>
+            <Button size="sm" class="mt-4" onclick={() => void download(doc)} disabled={downloading}>
+              {#if downloading}
+                <Spinner data-icon="inline-start" />
+              {:else}
+                <DownloadIcon data-icon="inline-start" />
+              {/if}
+              Download
+            </Button>
+          </div>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}

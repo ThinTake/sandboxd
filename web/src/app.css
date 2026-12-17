@@ -1,44 +1,251 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'horizon-layout/horizon-layout.css';
+@import '@xterm/xterm/css/xterm.css';
+
+@custom-variant dark (&:is(.dark *));
+
 :root {
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  color-scheme: dark;
-  color: #e6e6e6;
-  background: #161616;
+  --radius: 0.5rem;
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.93 0 0);
+  --card: oklch(0.185 0 0);
+  --card-foreground: oklch(0.95 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.95 0 0);
+  --primary: oklch(0.66 0.16 252);
+  --primary-foreground: oklch(0.98 0 0);
+  --secondary: oklch(0.26 0 0);
+  --secondary-foreground: oklch(0.95 0 0);
+  --muted: oklch(0.235 0 0);
+  --muted-foreground: oklch(0.68 0 0);
+  --accent: oklch(0.28 0 0);
+  --accent-foreground: oklch(0.97 0 0);
+  --destructive: oklch(0.66 0.2 24);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.6 0.15 252);
+  --chart-1: oklch(0.65 0.17 252);
+  --chart-2: oklch(0.7 0.15 160);
+  --chart-3: oklch(0.78 0.16 80);
+  --chart-4: oklch(0.65 0.2 300);
+  --chart-5: oklch(0.65 0.22 20);
+  --sidebar: oklch(0.17 0 0);
+  --sidebar-foreground: oklch(0.92 0 0);
+  --sidebar-primary: oklch(0.66 0.16 252);
+  --sidebar-primary-foreground: oklch(0.98 0 0);
+  --sidebar-accent: oklch(0.25 0 0);
+  --sidebar-accent-foreground: oklch(0.96 0 0);
+  --sidebar-border: oklch(1 0 0 / 9%);
+  --sidebar-ring: oklch(0.6 0.15 252);
+
+  /* HorizonLayout mapped onto the workbench palette. */
+  --hl-background: oklch(0.155 0 0);
+  --hl-foreground: oklch(0.93 0 0);
+  --hl-primary: oklch(0.66 0.16 252);
+  --hl-popover: oklch(0.21 0 0);
+  --hl-border: oklch(1 0 0 / 9%);
+  --hl-card: oklch(0.155 0 0);
+  --hl-secondary: oklch(0.155 0 0);
+  --hl-muted-foreground: oklch(0.68 0 0);
+  --hl-ring: oklch(0.62 0.15 252);
+  --hl-accent: oklch(0.26 0 0);
+  --hl-radius: 0;
+  --hl-tab-inactive-color: oklch(0.68 0 0);
+  --hl-drop-hint-border: oklch(0.66 0.16 252 / 80%);
+  --hl-drop-hint-bg: oklch(0.66 0.16 252 / 14%);
+  --hl-floating-shadow: 0 12px 32px oklch(0 0 0 / 0.45);
 }
 
-* {
-  box-sizing: border-box;
+@theme inline {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
 }
 
-html,
-body,
-#app {
-  height: 100%;
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']) {
+    cursor: pointer;
+  }
+}
+
+/* --- Editor area: HorizonLayout dressed as a compact editor tab strip ------ */
+
+.editor-area .horizon-layout {
+  font-family: var(--font-sans);
+}
+
+.editor-area .horizon-layout__content--docked {
+  border-top: 0;
+  border-left: 0;
+}
+
+.editor-area .horizon-layout-tabgroup {
+  border-right-color: var(--border);
+  border-bottom-color: var(--border);
+}
+
+.editor-area .horizon-layout-tabgroup__tab-bar {
+  min-height: 34px;
+  padding-right: 4px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-area .horizon-layout-tabgroup__tab {
+  min-height: 34px;
+  max-width: 14rem;
+  gap: 0.3rem;
   margin: 0;
+  padding: 0 0.25rem 0 0.65rem;
+  border-radius: 0;
+  border-right: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+  color: var(--hl-tab-inactive-color);
 }
 
-body {
-  overflow: hidden;
+.editor-area .horizon-layout-tabgroup__tab:hover {
+  color: var(--foreground);
+  background: color-mix(in oklch, var(--foreground) 5%, transparent);
 }
 
-button {
-  font: inherit;
-  color: inherit;
-  background: #2b2b2b;
-  border: 1px solid #4a4a4a;
-  border-radius: 6px;
-  padding: 0.3rem 0.6rem;
+.editor-area .horizon-layout-tabgroup__tab--active,
+.editor-area .light .horizon-layout-tabgroup__tab--active {
+  background: var(--hl-card);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: inset 0 2px 0 var(--hl-primary);
+}
+
+.editor-area .horizon-layout-tabgroup__tab-title {
+  font-size: 0.75rem;
+  letter-spacing: 0;
+}
+
+.editor-area .horizon-layout-tabgroup__tab-controls {
+  align-self: stretch;
+}
+
+.editor-area .horizon-layout-tabgroup__control {
+  display: flex;
+  align-items: center;
+}
+
+.editor-area .horizon-layout-tabgroup__controls {
+  align-items: center;
+  padding-right: 2px;
+}
+
+.tab-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  opacity: 0.65;
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
-  background: #3a3a3a;
+.horizon-layout-tabgroup__tab--active .tab-close-btn,
+.horizon-layout-tabgroup__tab:hover .tab-close-btn {
+  opacity: 1;
 }
 
-button:disabled {
-  opacity: 0.45;
-  cursor: default;
+.tab-close-btn:hover {
+  background: color-mix(in oklch, var(--foreground) 12%, transparent);
+  color: var(--foreground);
 }
 
-input {
-  font: inherit;
+.tab-close-btn:focus-visible {
+  outline: 1px solid var(--ring);
+  opacity: 1;
+}
+
+.editor-area .horizon-layout-split__resizer:hover,
+.editor-area .horizon-layout-split__resizer-handle:hover {
+  background: color-mix(in oklch, var(--primary) 55%, transparent);
+}
+
+/* --- Terminal link popup (same behavior as the old xterm guide popup) ------- */
+
+.xterm-link-popup {
+  position: absolute;
+  z-index: 20;
+  min-width: 15em;
+  max-width: 80%;
+  padding: 4px 6px;
+  border: 1px solid color-mix(in oklch, var(--primary) 55%, transparent);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  box-shadow: 0 8px 24px oklch(0 0 0 / 0.4);
+}
+
+/* Thin scrollbars that stay out of the way in the compact panes. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--foreground) 18%, transparent) transparent;
+}
+
+/* xterm cursor/focus polish inside the terminal host. */
+.xterm .xterm-viewport {
+  background-color: transparent !important;
 }

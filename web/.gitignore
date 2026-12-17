@@ -8,9 +8,9 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-# NOTE: no `dist` entry here — the Vite build outputs to
-# ../internal/webui/dist, which is committed on purpose (see repo-root
-# .gitignore). web/dist-ssr is ignored by the root .gitignore.
+.svelte-kit
+# The SvelteKit build writes ../internal/webui/dist, which is committed on
+# purpose (see repo-root .gitignore). Local Vite/SvelteKit caches stay ignored.
 *.local
 
 # Editor directories and files

@@ -150,6 +150,39 @@ func TestManagerStartListRenameDelete(t *testing.T) {
 	}
 }
 
+// Live cwd tracking only works where /proc exists (Linux); elsewhere
+// Info().Cwd stays at the start directory.
+func TestManagerInfoReflectsCd(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("live cwd requires /proc (linux)")
+	}
+	manager := newTestManager(t, 1)
+	subdir := filepath.Join(manager.guard.Workspace(), "sub")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := filepath.EvalSymlinks(subdir); err == nil {
+		subdir = resolved
+	}
+	session, err := manager.Start("", "")
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer manager.Delete(session.ID)
+
+	if _, err := session.Write([]byte("cd -- '" + subdir + "'\n")); err != nil {
+		t.Fatalf("Write(cd) error = %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := session.Info().Cwd; got == subdir {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("cwd after cd = %q, want %q", session.Info().Cwd, subdir)
+}
+
 func TestManagerTabLimit(t *testing.T) {
 	manager := newTestManager(t, 2)
 

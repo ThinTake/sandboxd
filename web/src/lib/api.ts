@@ -57,6 +57,28 @@ export class ApiError extends Error {
   }
 }
 
+// Called for 401 responses on protected endpoints so the shell can send the
+// user back to login without clearing in-memory editor work. Auth endpoints
+// (login/status/logout) are excluded: a wrong API key is a form error.
+let unauthorizedHandler: (() => void) | null = null;
+let unauthorizedNotified = false;
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+  unauthorizedNotified = false;
+}
+
+export function resetUnauthorizedNotification() {
+  unauthorizedNotified = false;
+}
+
+function notifyUnauthorized(path: string) {
+  if (path.startsWith('/api/v1/auth/')) return;
+  if (unauthorizedNotified) return;
+  unauthorizedNotified = true;
+  unauthorizedHandler?.();
+}
+
 async function errorMessage(resp: Response): Promise<string> {
   try {
     const body = (await resp.clone().json()) as { error?: string };
@@ -70,6 +92,7 @@ async function errorMessage(resp: Response): Promise<string> {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const resp = await fetch(path, { credentials: 'same-origin', ...init });
   if (!resp.ok) {
+    if (resp.status === 401) notifyUnauthorized(path);
     throw new ApiError(await errorMessage(resp), resp.status);
   }
   if (resp.status === 204) {
@@ -121,7 +144,10 @@ export async function downloadFile(path: string): Promise<Blob> {
     `/api/v1/files/content?path=${encodeURIComponent(path)}&download=1`,
     { credentials: 'same-origin' },
   );
-  if (!resp.ok) throw new ApiError(await errorMessage(resp), resp.status);
+  if (!resp.ok) {
+    if (resp.status === 401) notifyUnauthorized('/api/v1/files/content');
+    throw new ApiError(await errorMessage(resp), resp.status);
+  }
   return resp.blob();
 }
 
@@ -188,6 +214,7 @@ export function uploadFileWithProgress(
       const message =
         (body as { error?: string } | undefined)?.error ??
         `Request failed (${xhr.status} ${xhr.statusText})`;
+      if (xhr.status === 401) notifyUnauthorized('/api/v1/files/upload');
       reject(new ApiError(message, xhr.status));
     };
     xhr.onerror = () => {
@@ -320,7 +347,10 @@ export function updateShellPathSettings(extraPathDirs: string[]): Promise<ShellP
 /** Join a directory path (OS-style, as returned by the API) with a name. */
 export function joinPath(dir: string, name: string): string {
   if (dir.endsWith('/') || dir.endsWith('\\')) return dir + name;
-  return `${dir}/${name}`;
+  // Keep the separator style of the API's directory paths (Windows paths
+  // come back backslash-separated and must match FileEntry.path exactly).
+  const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
+  return `${dir}${sep}${name}`;
 }
 
 /** Parent directory of an OS-style path returned by the API. */

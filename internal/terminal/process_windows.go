@@ -117,6 +117,10 @@ func (p *windowsProcess) Wait() error {
 
 func (p *windowsProcess) ExitCode() int { return p.exitCode }
 
+// LiveCwd is unsupported on Windows (no /proc equivalent worth using);
+// the start directory is reported instead.
+func (p *windowsProcess) LiveCwd() string { return "" }
+
 // Finish waits briefly for the reader to drain the pipe after process exit,
 // then closes the read end to unblock it. A descendant may inherit the write
 // end, so the timeout is required for killed trees.

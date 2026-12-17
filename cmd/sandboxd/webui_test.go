@@ -117,8 +117,8 @@ func TestStaticUIWhenEnabled(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Fatalf("GET /ui/ Content-Type = %q, want text/html", ct)
 	}
-	if body := rec.Body.String(); !strings.Contains(body, `id="app"`) || !strings.Contains(body, "/ui/assets/") {
-		t.Fatalf("GET /ui/ body missing app mount or asset refs: %.200q", body)
+	if body := rec.Body.String(); !strings.Contains(body, `data-sveltekit-preload-data`) || !strings.Contains(body, "/ui/_app/immutable/") {
+		t.Fatalf("GET /ui/ body missing SvelteKit mount or asset refs: %.200q", body)
 	}
 
 	// A real JS asset from the bundle serves with a javascript content type.
@@ -142,7 +142,7 @@ func TestStaticUIWhenEnabled(t *testing.T) {
 
 	// SPA fallback for an unknown client-side route.
 	rec = get("/ui/some/client/route")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="app"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-sveltekit-preload-data`) {
 		t.Fatalf("GET /ui/some/client/route status = %d, want 200 index.html", rec.Code)
 	}
 

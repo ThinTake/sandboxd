@@ -48,6 +48,12 @@ export function extensionOf(path: string): string {
   return name.slice(idx + 1).toLowerCase();
 }
 
+/** Markdown files get the optional rendered-preview tab. */
+export function isMarkdownPath(path: string): boolean {
+  const ext = extensionOf(path);
+  return ext === 'md' || ext === 'markdown';
+}
+
 export function classifyFile(path: string, binary: boolean): FileKind {
   const ext = extensionOf(path);
   if (IMAGE_EXTENSIONS.has(ext)) return 'preview-image';

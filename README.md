@@ -86,7 +86,7 @@ always override it.)
 
 ## Run without Docker (local development)
 
-Prerequisites: **Go 1.25+**, **Node 20+** (the Docker build uses Node 22) and npm.
+Prerequisites: **Go 1.25+**, **Node 22.17+** (the Docker web build uses Node 24) and npm.
 For `code_run` and the shell tools you'll also want `bash`, `python3`, `node`,
 `go`, and optionally `ripgrep` (`rg`) — `grep` falls back to a pure-Go search
 when `rg` is missing.
@@ -306,53 +306,71 @@ not found.
 
 Open `http://127.0.0.1:8080/ui/` and log in with the API key.
 
-- **File manager (left):** directory tree, refresh, new file/folder, upload,
-  rename, delete, download. Multi-select with plain click (opens/toggles as
-  before), Ctrl/Cmd+click to toggle, Shift+click for a visible-row range,
-  drag on empty tree space for a rubber-band selection, and Ctrl/Cmd+A for
-  select-all-visible; a selection bar plus keyboard shortcuts
-  (Ctrl/Cmd+C/X/V to copy/cut/paste, Delete/Backspace to delete) drive bulk
-  copy/cut/paste/move/delete with per-collision overwrite prompts.
-  Right-clicking a row (or empty space) opens a context menu with
-  Open/Download/Copy/Cut/Paste/Copy path/Rename/Delete/New file/New
-  folder/Select all. Uploads go through a queue with per-file
-  progress, cancel and inline errors; drag files anywhere onto the file
-  manager to upload them to the current folder, or drop them on a folder
-  row to upload into that folder (dropped folders keep their relative
-  subdirectories) — uploads and file drag-and-drop still work as before.
-- **Editor (right-top):** Monaco editor with syntax highlighting and a dirty
-  dot per tab, `Ctrl+S` (or the Save button) to save. Multiple files stay open
-  as tabs — clicking a file adds a tab or reactivates the existing one with
-  its unsaved edits intact (re-clicking a closed/backgrounded tab's file
-  reopens it, and the file-manager highlight follows tab switches/closes);
-  `×` closes a tab (asking first when it has unsaved changes). Renaming or
-  deleting an open file in the file manager retargets/closes its tab
-  accordingly. Images (including SVG), PDFs, videos, and audio (wav/mp3/…) preview inline with
-  a correctly typed preview — including files over the 10 MiB inline cap,
-  as do other oversized files, which instead show an info panel (path,
-  size, modified time, permissions, type) rather than an error; other
-  binary files show the same info panel without downloading the file —
-  use Download to fetch it.
-- **Terminals (right-bottom, resizable):** real PTY bash sessions. `+` opens a
-  tab (up to `max_terminal_tabs`), double-click renames, `×` kills and closes.
-  Resizing the pane resizes the PTY. Tabs live on the server — switching tabs
-  or **refreshing the page keeps your shells and scrollback alive**. Terminal
-  links follow the xterm.js link-handling guide: hovering a link shows its
-  target, and **Ctrl+Click** (Cmd+Click on macOS) opens it — URLs in a new
-  browser tab, file paths in the editor (a `:line` suffix such as
-  `src/main.go:42` jumps to that line). A plain click only selects text and
-  never navigates. Explicit OSC 8 hyperlinks emitted by programs are
-  supported the same way. A file path wrapped across terminal lines may not
-  be detected as a single link.
-- **Monitor (header button):** a right-side drawer showing live MCP agent
-  activity — client connections and tool calls as they start and finish,
-  with status badges, client labels, durations, and expandable
-  truncated argument/result/error summaries (summaries only, never full
-  file contents or code payloads). It polls `GET /api/v1/activity` while
-  open and can be cleared with its **Clear** button
-  (`DELETE /api/v1/activity`). The feed is in-memory only (last ~500
-  events; gone on restart) and includes MCP traffic only, not REST/UI
-  actions.
+The UI is a SvelteKit single-page app built with shadcn-svelte components;
+the editor area uses [horizon-layout](https://github.com/play-horizon/horizon-layout)
+for VS Code-style tab groups and splits.
+
+- **Sidebar tabs (left, resizable):** **Files**, **Monitor** and **Settings**
+  share one sidebar. The sidebar remembers its active tab, width and collapsed
+  state; hidden tabs stay mounted so the tree, Monitor list and unsaved
+  Settings edits survive switching or collapsing.
+  - **Files:** lazy directory tree with refresh, inline new file/folder and
+    rename (F2), delete confirmation, download, Copy Path and a right-click
+    context menu. Ctrl/Cmd+click toggles rows, Shift+click selects a visible
+    range, and Ctrl/Cmd+A selects all visible rows; Ctrl/Cmd+C/X/V and
+    Delete/Backspace (or the bulk bar shown for multi-selection) drive
+    copy/cut/paste/move and delete with an overwrite confirmation on name
+    collisions. New files open automatically. Uploads (file picker or
+    drag-and-drop onto the tree/folder rows, including dropped folders) use a
+    queue with progress, cancel and inline errors. Right-clicking empty space
+    in the tree opens a menu to create a new file or folder (plus paste,
+    refresh and select all); right-clicking a row opens its actions, with
+    Copy/Cut enabled for the current selection. Tree keyboard navigation:
+    arrows move/expand/collapse, Enter opens, F2 renames, Delete deletes.
+  - **Monitor:** live MCP agent activity — client connections and tool calls
+    with status badges, durations and expandable argument/result/error
+    summaries. Polls `GET /api/v1/activity` every 2 s only while the tab is
+    visible and the sidebar is expanded; returning catches up on missed
+    events. Clear calls `DELETE /api/v1/activity`. The feed is in-memory only
+    (last ~500 events; gone on restart) and covers MCP traffic only.
+  - **Settings:** Agent shell PATH editor (extra directories prepended to
+    `PATH` for agent commands and new terminals), with the effective PATH and
+    persistence note, saved through `PUT /api/v1/settings/shell-path`.
+- **Editor area (right-top):** file tabs with VS Code-style interactions:
+  drag tabs to another group or pane edge to split, resize splits, use the tab
+  list keyboard controls (arrows switch tabs, Shift+arrows reorder,
+  Alt+arrows split, Ctrl+arrows move between groups), or use the group menu's
+  Split Right / Split Down / Close Tab. Splitting (or Open to the Side)
+  duplicates the same document into a second view so one file can be shown in
+  two groups while sharing edits and save state. New tabs open in the
+  last-focused group. Unsaved tabs show a dot; closing the last view of a
+  dirty document offers Save / Don't Save / Cancel. `Ctrl/Cmd+S` or the Save
+  button writes the file. Each file view's info bar shows the full path and,
+  for Markdown files, a **Preview** button beside Save: it opens a rendered
+  Markdown preview in a split tab to the right (sanitized HTML, live update
+  from the editor buffer, including unsaved edits) with an Edit button to
+  return to the editor. Renaming or deleting an open file from Files retargets
+  or closes its views. Images (including SVG), PDFs, videos and audio preview
+  inline with typed blobs; binary and >10 MiB non-preview files show an info
+  panel plus Download without being fetched.
+- **Terminal panel (bottom, resizable, collapsible):** real PTY sessions with
+  one tab per session. `+` or ``Ctrl/Cmd+Shift+` `` starts a new terminal (up to
+  `max_terminal_tabs`); double-click/F2 renames; the close button kills a
+  running shell after confirmation or removes an exited tab. Switching tabs,
+  collapsing the panel or editing files keeps the session and xterm buffer
+  alive; resizing the panel resizes the active PTY. Sessions live on the
+  server, so **reloading the page reattaches live shells and scrollback**.
+  Terminal links follow the xterm.js guide: hover shows the target, and
+  **Ctrl+Click** (Cmd+Click on macOS) opens it — URLs in a new browser tab,
+  file paths in the focused editor group (`src/main.go:42` jumps to line 42).
+  Explicit OSC 8 hyperlinks work the same way; wrapped paths may not be
+  detected as a single link.
+- **Shortcuts and persistence:** `Ctrl/Cmd+B` toggles the sidebar,
+  `Ctrl/Cmd+,` opens Settings, ``Ctrl/Cmd+` `` toggles the terminal panel.
+  Workbench shortcuts are ignored while typing or while xterm has focus.
+  Layout, open document paths (not unsaved contents), sidebar tab/widths and
+  terminal order are saved per browser; explicit Sign out clears them. Dirty
+  files trigger the browser's unload warning.
 
 ---
 
@@ -510,9 +528,12 @@ make docker-build # docker build -f docker/Dockerfile -t sandboxd:latest .
 make docker-run   # run the image (see above; override SANDBOX_API_KEY!)
 ```
 
-Frontend dev server: `cd web && npm run dev` (Vite proxies `/api` — including
-terminal WebSockets — to `http://localhost:8080`), then run the daemon on 8080
-and open the Vite URL under `/ui/`. `npm run check` typechecks the frontend.
+Frontend dev server: `cd web && npm run dev` (the SvelteKit Vite server proxies
+`/api` — including terminal WebSockets — to `http://localhost:8080`), then run
+the daemon on 8080 and open the dev URL under `/ui/`. `npm run check` runs
+`svelte-check` and `npm test` runs the pure helper tests. `npm run build`
+cleans and regenerates `internal/webui/dist` (including the SPA fallback
+`index.html` consumed by `internal/webui/embed.go`).
 
 ```text
 cmd/sandboxd/            entrypoint, HTTP router, graceful shutdown
@@ -524,7 +545,7 @@ internal/tools/shell/    shell/shell_output/shell_kill + job manager
 internal/tools/code/     code_run
 internal/terminal/       PTY session manager
 internal/webui/          REST API, terminal WS, embedded UI (dist/)
-web/                     Svelte 5 + Vite + TypeScript frontend
+web/                     SvelteKit + shadcn-svelte + TypeScript frontend
 docker/Dockerfile        multi-stage image (see above)
 config.example.yaml      annotated example configuration
 ```

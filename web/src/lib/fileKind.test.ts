@@ -10,6 +10,7 @@ import {
   extensionOf,
   formatSize,
   initialLoadPlan,
+  isMarkdownPath,
   isPathUnderDir,
   languageForPath,
   mimeForPath,
@@ -225,6 +226,15 @@ describe('languageForPath', () => {
       assert.equal(languageForPath(path), expected);
     });
   }
+});
+
+describe('isMarkdownPath', () => {
+  it('recognizes .md and .markdown, case-insensitively', () => {
+    assert.equal(isMarkdownPath('/workspace/README.md'), true);
+    assert.equal(isMarkdownPath('/workspace/docs/guide.MARKDOWN'), true);
+    assert.equal(isMarkdownPath('/workspace/notes.txt'), false);
+    assert.equal(isMarkdownPath('/workspace/md'), false);
+  });
 });
 
 describe('extensionOf / baseName / formatSize', () => {
