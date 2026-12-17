@@ -7,12 +7,14 @@
   import EyeIcon from '@lucide/svelte/icons/eye';
   import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
   import SaveIcon from '@lucide/svelte/icons/save';
+  import SearchIcon from '@lucide/svelte/icons/search';
   import SquarePenIcon from '@lucide/svelte/icons/square-pen';
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
   import EditorSurface from './EditorSurface.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
   import { downloadFile } from '#lib/api.js';
   import { extensionOf, formatSize, isMarkdownPath } from '#lib/fileKind.js';
+  import { openEditorFind } from '#lib/state/editorActions.js';
   import { workbench, type FileDocument } from '#lib/state/workbench.svelte.js';
 
   let { viewId }: { viewId: string } = $props();
@@ -125,6 +127,15 @@
               Preview
             </Button>
           {/if}
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Find and replace in file"
+            title="Find and replace (Ctrl+F / Ctrl+H)"
+            onclick={() => openEditorFind(viewId, true)}
+          >
+            <SearchIcon />
+          </Button>
         {/if}
         {#if doc.status !== 'loading'}
           <Button
@@ -156,7 +167,9 @@
       </Alert>
     {/if}
 
-    <div class="relative min-h-0 flex-1 overflow-hidden">
+    <!-- overflow stays visible so Monaco's find/hover tooltips can extend over
+         the info bar instead of being clipped at the top of the editor body. -->
+    <div class="relative min-h-0 flex-1 overflow-visible">
       {#if doc.status === 'loading'}
         <div class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
           <Spinner />

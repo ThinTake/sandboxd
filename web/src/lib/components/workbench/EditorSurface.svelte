@@ -22,7 +22,15 @@
   import 'monaco-editor/languages/definitions/sql/register.js';
   import 'monaco-editor/languages/definitions/ini/register.js';
   import 'monaco-editor/language/json/monaco.contribution';
+  // Registers Monaco's find widget and replace actions (Ctrl/Cmd+F, Ctrl+H,
+  // replace all, regex, case/word options). editor.api alone omits them.
+  // The codicon stylesheet supplies the codicon font/base class used by the
+  // find widget buttons; without it the action icons render as empty boxes.
+  import 'monaco-editor/features/codicon/register.js';
+  import 'monaco-editor/features/find/register.js';
+  import { registerEditor, unregisterEditor } from '#lib/state/editorActions.js';
   import {
+    clearEditorViewState,
     getEditorViewState,
     setEditorViewState,
   } from '#lib/state/editorViewState.js';
@@ -61,6 +69,7 @@
     // scroll position and folds from this module-level cache.
     const saved = getEditorViewState(viewId);
     if (saved) ed.restoreViewState(saved);
+    registerEditor(viewId, ed);
     editor = ed;
     requestAnimationFrame(() => ed.layout());
   });
@@ -68,7 +77,14 @@
   onDestroy(() => {
     const ed = editor;
     if (ed) {
-      setEditorViewState(viewId, ed.saveViewState() ?? null);
+      unregisterEditor(viewId, ed);
+      // Save cursor/selection only for tabs that still exist (switching
+      // tabs); a closed/replaced view must not leave stale state behind.
+      if (workbench.tabViews[viewId]) {
+        setEditorViewState(viewId, ed.saveViewState() ?? null);
+      } else {
+        clearEditorViewState(viewId);
+      }
       ed.dispose();
     }
     editor = null;

@@ -325,7 +325,9 @@ for VS Code-style tab groups and splits.
     queue with progress, cancel and inline errors. Right-clicking empty space
     in the tree opens a menu to create a new file or folder (plus paste,
     refresh and select all); right-clicking a row opens its actions, with
-    Copy/Cut enabled for the current selection. Tree keyboard navigation:
+    Copy/Cut enabled for the current selection and **Open in Terminal** on
+    folders (starts a terminal tab with that folder as its working directory).
+    Tree keyboard navigation:
     arrows move/expand/collapse, Enter opens, F2 renames, Delete deletes.
   - **Monitor:** live MCP agent activity — client connections and tool calls
     with status badges, durations and expandable argument/result/error
@@ -343,13 +345,20 @@ for VS Code-style tab groups and splits.
   Split Right / Split Down / Close Tab. Splitting (or Open to the Side)
   duplicates the same document into a second view so one file can be shown in
   two groups while sharing edits and save state. New tabs open in the
-  last-focused group. Unsaved tabs show a dot; closing the last view of a
+  last-focused group. A single click on a file in Files opens it as a
+  replaceable preview tab: opening another file with a single click replaces
+  it in place and closes the old one. Double-clicking the file in Files,
+  double-clicking its tab, or making any edit pins the tab so it stays open;
+  Ctrl/Cmd-click, Shift-click and Enter also keep files open. Unsaved tabs show a dot; closing the last view of a
   dirty document offers Save / Don't Save / Cancel. `Ctrl/Cmd+S` or the Save
   button writes the file. Each file view's info bar shows the full path and,
   for Markdown files, a **Preview** button beside Save: it opens a rendered
   Markdown preview in a split tab to the right (sanitized HTML, live update
   from the editor buffer, including unsaved edits) with an Edit button to
-  return to the editor. Renaming or deleting an open file from Files retargets
+  return to the editor. In editable files, `Ctrl/Cmd+F` opens Monaco's find
+  widget, `Ctrl+H` opens find-and-replace (with replace all, regex, match case
+  and whole-word options), and the magnifier button in the info bar opens the
+  same replace panel. Renaming or deleting an open file from Files retargets
   or closes its views. Images (including SVG), PDFs, videos and audio preview
   inline with typed blobs; binary and >10 MiB non-preview files show an info
   panel plus Download without being fetched.

@@ -13,6 +13,8 @@ export interface PersistedView {
   docId: string;
   /** Render this view as a rendered Markdown preview instead of the editor. */
   preview?: boolean;
+  /** Unpinned single-click preview tab, replaceable by the next single-click open. */
+  temporary?: boolean;
 }
 
 export interface PersistedWorkspace {

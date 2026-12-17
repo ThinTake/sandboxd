@@ -34,6 +34,19 @@
     syncFocusNow(event.target);
   }
 
+  // Double-clicking a file tab pins a single-click preview tab.
+  function onDoubleClick(event: MouseEvent) {
+    const target = event.target as Element | null;
+    if (!target || target.closest('.horizon-layout-tabgroup__tab-controls')) return;
+    const tab = target.closest('.horizon-layout-tabgroup__tab');
+    if (!tab) return;
+    const group = tab.closest('.horizon-layout-tabgroup');
+    const viewId = group?.querySelector('[data-view-id]')?.getAttribute('data-view-id');
+    if (!viewId) return;
+    workbench.noteGroupActiveView(viewId);
+    workbench.pinView(viewId);
+  }
+
   function onFocusIn(event: FocusEvent) {
     syncFocusNow(event.target);
     scheduleSync(event.target);
@@ -89,6 +102,7 @@
   onfocusincapture={onFocusIn}
   onclickcapture={(event) => scheduleSync(event.target)}
   onkeydowncapture={(event) => scheduleSync(event.target)}
+  ondblclickcapture={onDoubleClick}
 >
   {#if workbench.config.root}
     <HorizonLayout

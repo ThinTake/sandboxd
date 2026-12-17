@@ -26,6 +26,7 @@
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import ScissorsIcon from '@lucide/svelte/icons/scissors';
+  import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
   import Trash2Icon from '@lucide/svelte/icons/trash-2';
   import UploadIcon from '@lucide/svelte/icons/upload';
   import XIcon from '@lucide/svelte/icons/x';
@@ -45,6 +46,7 @@
   import {
     baseName,
     collectExpandedPaths,
+    formatSize,
     isPathUnderDir,
     retargetPathOnRename,
   } from '#lib/fileKind.js';
@@ -54,6 +56,8 @@
     nextSelection,
   } from '#lib/selection.js';
   import { joinDropPath, resolveDropDir, uploadPercent } from '#lib/upload.js';
+  import { terminals } from '#lib/state/terminals.svelte.js';
+  import { ui } from '#lib/state/ui.svelte.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
 
   type Row =
@@ -309,13 +313,21 @@
     });
   }
 
-  async function activateEntry(entry: FileEntry, focusEditor = false) {
+  async function activateEntry(
+    entry: FileEntry,
+    opts: { focusEditor?: boolean; pin?: boolean } = {},
+  ) {
     if (entry.is_dir) {
       await toggleDir(entry);
       activePath = entry.path;
     } else {
       activePath = entry.path;
-      workbench.openFile(entry.path, { focus: focusEditor });
+      if (opts.pin) {
+        workbench.openFile(entry.path, { focus: opts.focusEditor ?? false, pin: true });
+      } else {
+        // Single click opens a replaceable preview tab until pinned or edited.
+        workbench.openFile(entry.path, { focus: opts.focusEditor ?? false, temporary: true });
+      }
     }
   }
 
@@ -364,6 +376,14 @@
       expanded = { ...expanded, [base]: true };
       if (!entriesByDir[base]) void loadDir(base);
     }
+  }
+
+  async function openTerminalAt(entry: FileEntry) {
+    if (!entry.is_dir) return;
+    activePath = entry.path;
+    ui.setTerminalPanelOpen(true);
+    // Pass the folder as the cwd and use its name as the tab title.
+    await terminals.create(entry.path, entry.name);
   }
 
   /** Match nested separators in a typed name to the parent directory style. */
@@ -849,7 +869,13 @@
     }
     if (key === 'Enter' || key === ' ') {
       event.preventDefault();
-      if (current) void activateEntry(current, key === 'Enter');
+      if (current) {
+        // Enter opens and pins; Space previews without pinning.
+        void activateEntry(
+          current,
+          key === 'Enter' ? { focusEditor: true, pin: true } : {},
+        );
+      }
       return;
     }
     if (key === 'F2') {
@@ -938,7 +964,7 @@
       {/if}
     {:else}
       <span class="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground opacity-0 group-hover/row:opacity-100">
-        {entry.size >= 1024 ? `${(entry.size / 1024).toFixed(1)}K` : `${entry.size}B`}
+        {formatSize(entry.size)}
       </span>
     {/if}
   {/if}
@@ -1231,8 +1257,13 @@
                 shiftKey: event.shiftKey,
               })}
             ondblclick={() => {
-              if (entry.is_dir) void toggleDir(entry);
-              else beginRename(entry);
+              if (entry.is_dir) {
+                void toggleDir(entry);
+              } else {
+                // Double-click pins the preview tab (or opens a persistent one).
+                activePath = entry.path;
+                workbench.openFile(entry.path, { focus: true, pin: true });
+              }
             }}
             onkeydown={(event) => {
               if (event.key === 'F2') {
@@ -1281,10 +1312,15 @@
       {#if contextEntry}
         {@const entry = contextEntry}
         <ContextMenu.Group>
-          <ContextMenu.Item onSelect={() => void activateEntry(entry, true)}>
+          <ContextMenu.Item onSelect={() => void activateEntry(entry, { focusEditor: true, pin: true })}>
             {entry.is_dir ? 'Open Folder' : 'Open'}
           </ContextMenu.Item>
-          {#if !entry.is_dir}
+          {#if entry.is_dir}
+            <ContextMenu.Item onSelect={() => void openTerminalAt(entry)}>
+              <SquareTerminalIcon />
+              Open in Terminal
+            </ContextMenu.Item>
+          {:else}
             <ContextMenu.Item onSelect={() => workbench.openFile(entry.path, { side: true, focus: true })}>
               Open to the Side
             </ContextMenu.Item>

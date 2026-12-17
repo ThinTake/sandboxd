@@ -34,6 +34,7 @@ import {
   LAYOUT_OPTIONS,
   addView,
   firstActiveViewId,
+  firstTabGroup,
   flattenViewIds,
   sanitizeLayout,
   splitWithView,
@@ -69,6 +70,8 @@ export interface TabView {
   id: string;
   docId: string;
   preview?: boolean;
+  /** Single-click preview tab: replaceable until pinned (double-click/edit). */
+  temporary?: boolean;
 }
 
 export interface RevealRequest {
@@ -291,9 +294,20 @@ class WorkbenchState {
       const doc = this.docs[docId];
       if (!doc) return;
       doc.revision += 1;
+      // Any edit pins single-click preview tabs for this document.
+      let pinned = false;
+      for (const viewId of this.viewsForDoc(docId)) {
+        const view = this.tabViews[viewId];
+        if (view?.temporary) {
+          view.temporary = false;
+          pinned = true;
+        }
+      }
       const dirty = model.getValue() !== doc.original;
       if (doc.dirty !== dirty) {
         doc.dirty = dirty;
+        this.refreshViews(docId);
+      } else if (pinned) {
         this.refreshViews(docId);
       }
     });
@@ -472,7 +486,7 @@ class WorkbenchState {
   #createView(
     docId: string,
     side: SplitSide | null,
-    opts: { preview?: boolean; sourceViewId?: string | null } = {},
+    opts: { preview?: boolean; temporary?: boolean; sourceViewId?: string | null } = {},
   ): string | null {
     const doc = this.docs[docId];
     if (!doc) return null;
@@ -491,7 +505,12 @@ class WorkbenchState {
       if (!this.#validate(candidate, [viewId])) return null;
     }
 
-    this.tabViews[viewId] = { id: viewId, docId, ...(opts.preview ? { preview: true } : {}) };
+    this.tabViews[viewId] = {
+      id: viewId,
+      docId,
+      ...(opts.preview ? { preview: true } : {}),
+      ...(opts.temporary && !opts.preview ? { temporary: true } : {}),
+    };
     this.#installView(viewId, doc);
     this.config = candidate;
     this.focusedViewId = viewId;
@@ -513,8 +532,18 @@ class WorkbenchState {
    */
   openFile(
     path: string,
-    opts: { line?: number; focus?: boolean; side?: boolean | SplitSide } = {},
+    opts: {
+      line?: number;
+      focus?: boolean;
+      side?: boolean | SplitSide;
+      /** Double-click / explicit open: pin an existing preview tab. */
+      pin?: boolean;
+      /** Single-click open: replaceable preview tab until pinned or edited. */
+      temporary?: boolean;
+    } = {},
   ): string | null {
+    // Explicit persistent opens (no flags, or pin:true) win over temporary.
+    const temporaryRequest = opts.temporary === true && opts.pin !== true;
     const existing = this.docByPath(path);
     if (existing) {
       if (opts.side) {
@@ -529,8 +558,17 @@ class WorkbenchState {
       const viewId =
         (this.focusedViewId && editViews.includes(this.focusedViewId) ? this.focusedViewId : null) ??
         editViews[0];
-      if (!viewId) return this.#createView(existing.id, null);
+      if (!viewId) {
+        const created = temporaryRequest
+          ? this.#createTemporaryView(existing, this.focusedViewId, null)
+          : this.#createView(existing.id, null);
+        if (created && (opts.line !== undefined || opts.focus)) {
+          this.#reveal(created, opts.line, opts.focus ?? true);
+        }
+        return created;
+      }
       this.#activateView(viewId);
+      if (!temporaryRequest) this.pinView(viewId);
       if (opts.line !== undefined || opts.focus) {
         this.#reveal(viewId, opts.line, opts.focus ?? true);
       }
@@ -539,7 +577,10 @@ class WorkbenchState {
 
     const doc = this.#createDocRecord(path);
     const side = opts.side ? (opts.side === true ? 'right' : opts.side) : null;
-    const viewId = this.#createView(doc.id, side);
+    const viewId =
+      temporaryRequest && !side
+        ? this.#createTemporaryView(doc, this.focusedViewId, null)
+        : this.#createView(doc.id, side, { temporary: temporaryRequest });
     if (!viewId) {
       this.#disposeDoc(doc.id);
       return null;
@@ -551,10 +592,96 @@ class WorkbenchState {
     return viewId;
   }
 
+  /** Pin an unpinned single-click preview tab so it stops being replaceable. */
+  pinView(viewId: string) {
+    const view = this.tabViews[viewId];
+    if (!view?.temporary) return;
+    view.temporary = false;
+    const doc = this.docs[view.docId];
+    if (doc) this.refreshViews(doc.id);
+  }
+
+  /**
+   * Find a replaceable preview tab in the target group (active tab first,
+   * then the first temporary tab). Markdown preview views and dirty docs
+   * are never candidates.
+   */
+  #replaceableTempView(preferredTab: string | null): string | null {
+    const group =
+      (preferredTab ? findTabGroup(this.config, preferredTab) : undefined) ??
+      firstTabGroup(this.config.root);
+    if (!group) return null;
+    const ids = [...group.tabs];
+    const activeId = ids[group.activeTabIndex];
+    if (activeId) {
+      const i = ids.indexOf(activeId);
+      if (i > 0) ids.splice(i, 1);
+      ids.unshift(activeId);
+    }
+    for (const id of ids) {
+      const view = this.tabViews[id];
+      if (!view?.temporary || view.preview) continue;
+      const doc = this.docs[view.docId];
+      if (doc?.dirty) continue;
+      return id;
+    }
+    return null;
+  }
+
+  /**
+   * Open a document as an unpinned preview tab. If the target group already
+   * has a temporary tab, it is replaced in place (same tab position) and its
+   * document is disposed when no other view uses it.
+   */
+  #createTemporaryView(
+    doc: FileDocument,
+    preferredTab: string | null,
+    side: SplitSide | null,
+  ): string | null {
+    if (side) return this.#createView(doc.id, side, { temporary: true, sourceViewId: preferredTab });
+    const oldViewId = this.#replaceableTempView(preferredTab);
+    if (!oldViewId) {
+      return this.#createView(doc.id, null, { temporary: true, sourceViewId: preferredTab });
+    }
+    const oldView = this.tabViews[oldViewId];
+    const newViewId = newId('view');
+    const candidate = this.#cloneConfig();
+    const group = findTabGroup(candidate, oldViewId);
+    if (!group) return this.#createView(doc.id, null, { temporary: true, sourceViewId: preferredTab });
+    const index = group.tabs.indexOf(oldViewId);
+    group.tabs[index] = newViewId;
+    group.activeTabIndex = index;
+    if (!this.#validate(candidate, [newViewId])) {
+      return this.#createView(doc.id, null, { temporary: true, sourceViewId: preferredTab });
+    }
+
+    // Install the new view before publishing the config so Horizon always
+    // sees a complete view map, then forget the replaced tab.
+    this.tabViews[newViewId] = { id: newViewId, docId: doc.id, temporary: true };
+    this.#installView(newViewId, doc);
+    this.config = candidate;
+    this.focusedViewId = newViewId;
+
+    delete this.tabViews[oldViewId];
+    this.views.delete(oldViewId);
+    this.#contentSnippets.delete(oldViewId);
+    this.#closeSnippets.delete(oldViewId);
+    clearEditorViewState(oldViewId);
+    if (this.reveals[oldViewId]) {
+      const next = { ...this.reveals };
+      delete next[oldViewId];
+      this.reveals = next;
+    }
+    if (this.pendingClose?.viewId === oldViewId) this.pendingClose = null;
+    if (this.viewsForDoc(oldView.docId).length === 0) this.#disposeDoc(oldView.docId);
+    return newViewId;
+  }
+
   /** Split the group showing `viewId`, duplicating that view in a new pane. */
   splitActiveView(viewId: string, side: SplitSide) {
     const view = this.tabViews[viewId];
     if (!view) return;
+    if (view.temporary) this.pinView(viewId);
     const newViewId = this.#createView(view.docId, side, {
       preview: view.preview,
       sourceViewId: viewId,
@@ -572,6 +699,8 @@ class WorkbenchState {
     if (!view) return null;
     const doc = this.docs[view.docId];
     if (!doc || doc.kind !== 'edit' || !isMarkdownPath(doc.path)) return null;
+    // Opening a split preview is an explicit action: keep the source tab.
+    if (view.temporary) this.pinView(sourceViewId);
     const existing = Object.values(this.tabViews).find((v) => v.docId === doc.id && v.preview);
     if (existing) {
       this.#activateView(existing.id);
@@ -787,7 +916,12 @@ class WorkbenchState {
       if (!v || typeof v.id !== 'string' || typeof v.docId !== 'string') continue;
       const doc = this.docs[docIdMap.get(v.docId) ?? ''];
       if (!doc || !v.id || this.tabViews[v.id]) continue;
-      this.tabViews[v.id] = { id: v.id, docId: doc.id, ...(v.preview ? { preview: true } : {}) };
+      this.tabViews[v.id] = {
+        id: v.id,
+        docId: doc.id,
+        ...(v.preview ? { preview: true } : {}),
+        ...(v.temporary && !v.preview ? { temporary: true } : {}),
+      };
       this.#installView(v.id, doc);
     }
 
@@ -836,6 +970,7 @@ class WorkbenchState {
         id: v.id,
         docId: v.docId,
         ...(v.preview ? { preview: true } : {}),
+        ...(v.temporary && !v.preview ? { temporary: true } : {}),
       })),
       activeViewId: this.focusedViewId,
     };

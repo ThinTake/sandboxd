@@ -566,9 +566,9 @@ class TerminalsState {
 
   // --- Mutations ------------------------------------------------------------
 
-  async create(): Promise<boolean> {
+  async create(cwd = '', title = ''): Promise<boolean> {
     try {
-      const info = await createTerminal('', '');
+      const info = await createTerminal(title, cwd);
       const session = toSession(info);
       this.sessions.push(session);
       this.activeId = session.id;
