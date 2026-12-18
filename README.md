@@ -18,6 +18,8 @@ my filesystem at all.
   editor, and persistent terminals — plus a Monitor tab showing every agent
   action live.
 
+![sandboxd web UI: file explorer, code editor, and terminal panel](repo-assets/ui.png)
+
 ```text
 AI agent / MCP client ──Bearer──▶ POST /mcp ─┐
 You in the browser    ──cookie──▶ /ui/ + API ┼─▶ sandboxd (Docker) ─▶ /workspace, shell, code
