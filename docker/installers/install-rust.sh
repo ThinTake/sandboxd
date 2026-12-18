@@ -14,6 +14,8 @@ set -eu
 
 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+# Pin a specific toolchain (e.g. 1.82.0); default tracks stable.
+RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-stable}"
 export CARGO_HOME RUSTUP_HOME
 
 if [ -z "${FORCE:-}" ] && [ -x "$CARGO_HOME/bin/rustc" ]; then
@@ -28,11 +30,11 @@ trap 'rm -rf "$tmp"' EXIT
 # half-executed installer behind.
 echo "Downloading rustup installer..."
 curl -fL --progress-bar --proto '=https' --tlsv1.2 https://sh.rustup.rs -o "$tmp/rustup-init.sh"
-echo "Installing Rust (minimal profile) via rustup..."
+echo "Installing Rust toolchain ${RUST_TOOLCHAIN} (minimal profile) via rustup..."
 # --profile minimal: rustc + cargo + std only (no docs/rustfmt/clippy).
 # --no-modify-path: the image PATH already contains $CARGO_HOME/bin;
 #                   never edit shell profiles from a script like this.
-sh "$tmp/rustup-init.sh" -y --profile minimal --no-modify-path --default-toolchain stable
+sh "$tmp/rustup-init.sh" -y --profile minimal --no-modify-path --default-toolchain "$RUST_TOOLCHAIN"
 
 "$CARGO_HOME/bin/rustc" --version
 "$CARGO_HOME/bin/cargo" --version

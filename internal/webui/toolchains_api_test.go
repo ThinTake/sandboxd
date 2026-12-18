@@ -3,7 +3,10 @@ package webui
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/ThinTake/sandboxd/internal/tools/shell"
 )
 
 func TestToolchainEndpointsUnavailableWithoutShellGroup(t *testing.T) {
@@ -26,5 +29,30 @@ func TestToolchainEndpointsUnavailableWithoutShellGroup(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s: status = %d, want 503 (body %s)", tc.name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestToolchainInstallRejectsBadVersionAndName(t *testing.T) {
+	group := shell.NewGroup(shell.Options{
+		WorkspaceDir: t.TempDir(),
+		LogDir:       t.TempDir(),
+		ScriptsDir:   t.TempDir(),
+	})
+	api := &API{toolchains: group}
+
+	bad := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/toolchains/go/install", strings.NewReader(`{"version":"../evil"}`))
+	req.SetPathValue("name", "go")
+	api.handleToolchainInstall(bad, req)
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("bad version status = %d, want 400 (body %s)", bad.Code, bad.Body.String())
+	}
+
+	unknown := httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/toolchains/python/install", strings.NewReader(`{}`))
+	req.SetPathValue("name", "python")
+	api.handleToolchainInstall(unknown, req)
+	if unknown.Code != http.StatusNotFound {
+		t.Fatalf("unknown toolchain status = %d, want 404 (body %s)", unknown.Code, unknown.Body.String())
 	}
 }

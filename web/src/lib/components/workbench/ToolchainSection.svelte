@@ -2,6 +2,7 @@
   import { Alert, AlertDescription, AlertTitle } from '#lib/components/ui/alert/index.js';
   import { Badge } from '#lib/components/ui/badge/index.js';
   import { Button } from '#lib/components/ui/button/index.js';
+  import { Input } from '#lib/components/ui/input/index.js';
   import { Progress } from '#lib/components/ui/progress/index.js';
   import { Spinner } from '#lib/components/ui/spinner/index.js';
   import DownloadIcon from '@lucide/svelte/icons/download';
@@ -29,6 +30,7 @@
   let statuses = $state<ToolchainInfo[]>([]);
   let installing = $state(false);
   let runs = $state<Record<string, InstallRun>>({});
+  let versions = $state<Record<string, string>>({});
   let errors = $state<Record<string, string>>({});
   let loadError = $state('');
   let loaded = $state(false);
@@ -109,7 +111,7 @@
     const { [info.name]: _gone, ...restErrors } = errors;
     errors = restErrors;
     try {
-      const res = await installToolchain(info.name);
+      const res = await installToolchain(info.name, (versions[info.name] ?? '').trim());
       if (!alive) return;
       if (res.status === 'already_installed' || !res.job_id) {
         await load();
@@ -142,7 +144,8 @@
   <h3 class="text-xs font-medium">Language toolchains</h3>
   <p class="mt-0.5 text-[11px] text-muted-foreground">
     Go, Node.js, and Rust install on demand into the agent home (persisted in Docker). One install
-    at a time.
+    at a time. Leave the version empty for the default, or pin one (e.g. Go 1.24.5, Node 20.18.0,
+    Rust 1.82.0) to install — or reinstall — that exact version.
   </p>
 
   {#if loadError && !loaded}
@@ -170,9 +173,20 @@
             {:else if !run}
               <Badge variant="outline" class="px-1.5 py-0 text-[10px] font-medium">Not installed</Badge>
             {/if}
-            <span class="ml-auto">
-              {#if info.installed && !run?.running}
-                <Button size="xs" variant="outline" disabled title="Already installed">Installed</Button>
+            <span class="ml-auto flex items-center gap-1.5">
+              {#if !run?.running}
+                <Input
+                  class="h-7 w-28 px-2 font-mono text-[11px]"
+                  value={versions[info.name] ?? ''}
+                  placeholder={info.default_version}
+                  aria-label={`${toolchainLabel(info.name)} version (empty for default ${info.default_version})`}
+                  title={`Version to install (empty = default ${info.default_version})`}
+                  spellcheck={false}
+                  oninput={(e) => (versions = { ...versions, [info.name]: e.currentTarget.value })}
+                />
+              {/if}
+              {#if info.installed && !run?.running && !(versions[info.name] ?? '').trim()}
+                <Button size="xs" variant="outline" disabled title="Already installed — enter a version to reinstall a specific one">Installed</Button>
               {:else if run?.running}
                 <Button size="xs" disabled>
                   <Spinner data-icon="inline-start" />
@@ -187,7 +201,7 @@
                   onclick={() => void startInstall(info)}
                 >
                   <DownloadIcon data-icon="inline-start" />
-                  Install
+                  {info.installed ? 'Reinstall' : 'Install'}
                 </Button>
               {/if}
             </span>

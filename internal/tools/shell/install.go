@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -31,25 +32,41 @@ const installMaxOutputBytes = 51200
 // script in ScriptsDir, the binary code_run/spawned shells will look
 // up afterwards, and how long an install may run before it is killed.
 type toolchainSpec struct {
-	script      string
-	binary      string
-	versionArgs []string
-	timeout     time.Duration
+	script         string
+	binary         string
+	versionArgs    []string
+	timeout        time.Duration
+	envVar         string // installer-script env var that pins the version
+	defaultVersion string
+	versionPattern *regexp.Regexp
 }
 
 var toolchainInstallers = map[string]toolchainSpec{
-	"go":   {script: "install-go.sh", binary: "go", versionArgs: []string{"version"}, timeout: 10 * time.Minute},
-	"node": {script: "install-node.sh", binary: "node", versionArgs: []string{"--version"}, timeout: 10 * time.Minute},
-	"rust": {script: "install-rust.sh", binary: "rustc", versionArgs: []string{"--version"}, timeout: 15 * time.Minute},
+	"go": {
+		script: "install-go.sh", binary: "go", versionArgs: []string{"version"},
+		timeout: 10 * time.Minute, envVar: "GO_VERSION", defaultVersion: "1.25.0",
+		versionPattern: regexp.MustCompile(`^\d+\.\d+(\.\d+)?$`),
+	},
+	"node": {
+		script: "install-node.sh", binary: "node", versionArgs: []string{"--version"},
+		timeout: 10 * time.Minute, envVar: "NODE_VERSION", defaultVersion: "22.14.0",
+		versionPattern: regexp.MustCompile(`^\d+\.\d+\.\d+$`),
+	},
+	"rust": {
+		script: "install-rust.sh", binary: "rustc", versionArgs: []string{"--version"},
+		timeout: 15 * time.Minute, envVar: "RUST_TOOLCHAIN", defaultVersion: "stable",
+		versionPattern: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`),
+	},
 }
 
 // ToolchainStatus is one toolchain's installed state for the web UI.
 type ToolchainStatus struct {
-	Name      string `json:"name"`
-	Binary    string `json:"binary"`
-	Installed bool   `json:"installed"`
-	Path      string `json:"path,omitempty"`
-	Version   string `json:"version,omitempty"`
+	Name           string `json:"name"`
+	Binary         string `json:"binary"`
+	Installed      bool   `json:"installed"`
+	Path           string `json:"path,omitempty"`
+	Version        string `json:"version,omitempty"`
+	DefaultVersion string `json:"default_version"`
 }
 
 // ToolchainInstall describes a started (or already-present) install.
@@ -69,11 +86,13 @@ type InstallJobStatus struct {
 	Tail     string `json:"tail"`
 }
 
-// ErrToolchainUnknown and ErrInstallInProgress let HTTP layers map async
-// install failures to 404/409 instead of parsing strings.
+// ErrToolchainUnknown, ErrInstallInProgress, and
+// ErrToolchainVersionInvalid let HTTP layers map async install failures to
+// 404/409/400 instead of parsing strings.
 var (
-	ErrToolchainUnknown  = errors.New("unknown toolchain")
-	ErrInstallInProgress = errors.New("another toolchain installation is already in progress")
+	ErrToolchainUnknown        = errors.New("unknown toolchain")
+	ErrInstallInProgress       = errors.New("another toolchain installation is already in progress")
+	ErrToolchainVersionInvalid = errors.New("invalid toolchain version")
 )
 
 // ToolchainNames returns the installable toolchain names, sorted.
@@ -92,7 +111,7 @@ func (g *Group) ToolchainStatuses() []ToolchainStatus {
 	statuses := make([]ToolchainStatus, 0, len(toolchainInstallers))
 	for _, name := range g.ToolchainNames() {
 		spec := toolchainInstallers[name]
-		st := ToolchainStatus{Name: name, Binary: spec.binary}
+		st := ToolchainStatus{Name: name, Binary: spec.binary, DefaultVersion: spec.defaultVersion}
 		if path, err := agentenv.Lookup(spec.binary, g.pathDirs()); err == nil {
 			st.Installed = true
 			st.Path = path
@@ -127,17 +146,45 @@ func (g *Group) IsInstallingToolchain() bool {
 	return true
 }
 
+// validateToolchainVersion checks a caller-supplied version against the
+// toolchain's pattern. Empty means "use the script default" and is valid.
+// The version reaches the installer only as an env var, never in a shell
+// string, but strict shape checks keep odd values from becoming surprises
+// in download URLs or rustup toolchain specs.
+func validateToolchainVersion(spec toolchainSpec, version string) error {
+	if version == "" || spec.versionPattern.MatchString(version) {
+		return nil
+	}
+	return fmt.Errorf("%w %q for %s (expected e.g. %s)", ErrToolchainVersionInvalid, version, spec.binary, spec.defaultVersion)
+}
+
+// installEnv builds the env overrides for a pinned-version install. A
+// non-empty version also forces reinstall, so an explicit version can
+// upgrade/downgrade an already-installed toolchain.
+func installEnv(spec toolchainSpec, version string) []string {
+	if version == "" {
+		return nil
+	}
+	return []string{spec.envVar + "=" + version, "FORCE=1"}
+}
+
 // StartToolchainInstall starts an installer as a background job without
 // waiting for it (the web UI polls InstallJobStatus for progress). The
 // install lock is held until the job exits, so concurrent starts — from
-// the UI or the synchronous MCP tool — get ErrInstallInProgress.
-func (g *Group) StartToolchainInstall(name string) (ToolchainInstall, error) {
+// the UI or the synchronous MCP tool — get ErrInstallInProgress. A
+// non-empty version pins the install (FORCE=1 even when already present);
+// empty uses the script default and reports already_installed when present.
+func (g *Group) StartToolchainInstall(name, version string) (ToolchainInstall, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
+	version = strings.TrimSpace(version)
 	spec, ok := toolchainInstallers[name]
 	if !ok {
 		return ToolchainInstall{}, fmt.Errorf("%w %q (valid names: %s)", ErrToolchainUnknown, name, strings.Join(g.ToolchainNames(), ", "))
 	}
-	if path, err := agentenv.Lookup(spec.binary, g.pathDirs()); err == nil {
+	if err := validateToolchainVersion(spec, version); err != nil {
+		return ToolchainInstall{}, err
+	}
+	if path, err := agentenv.Lookup(spec.binary, g.pathDirs()); err == nil && version == "" {
 		return ToolchainInstall{Name: name, Status: "already_installed", BinaryPath: path}, nil
 	}
 	if !g.installMu.TryLock() {
@@ -148,7 +195,7 @@ func (g *Group) StartToolchainInstall(name string) (ToolchainInstall, error) {
 		g.installMu.Unlock()
 		return ToolchainInstall{}, fmt.Errorf("installer script %q: %w", scriptPath, err)
 	}
-	job, err := g.jobs.Start(g.shellBin, "exec bash -- "+shellQuote(scriptPath), g.workspaceDir, spec.timeout)
+	job, err := g.jobs.StartWithEnv(g.shellBin, "exec bash -- "+shellQuote(scriptPath), g.workspaceDir, spec.timeout, installEnv(spec, version))
 	if err != nil {
 		g.installMu.Unlock()
 		return ToolchainInstall{}, fmt.Errorf("start installer: %w", err)
@@ -176,7 +223,8 @@ func (g *Group) InstallJobStatus(jobID string) (InstallJobStatus, bool) {
 }
 
 type installToolchainArgs struct {
-	Name string `json:"name"`
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
 }
 
 type installResult struct {
@@ -212,7 +260,11 @@ func (g *Group) installToolchain(ctx context.Context, args installToolchainArgs)
 		return errorResult("install_toolchain: unknown toolchain %q (valid names: %s)", args.Name, strings.Join(names, ", "))
 	}
 
-	if path, err := agentenv.Lookup(spec.binary, g.pathDirs()); err == nil {
+	version := strings.TrimSpace(args.Version)
+	if err := validateToolchainVersion(spec, version); err != nil {
+		return errorResult("install_toolchain: %v", err)
+	}
+	if path, err := agentenv.Lookup(spec.binary, g.pathDirs()); err == nil && version == "" {
 		payload, _ := json.Marshal(installResult{Name: name, Status: "already_installed", BinaryPath: path})
 		return textResult("%s", payload)
 	}
@@ -230,7 +282,7 @@ func (g *Group) installToolchain(ctx context.Context, args installToolchainArgs)
 	}
 
 	command := "exec bash -- " + shellQuote(scriptPath)
-	job, err := g.jobs.Start(g.shellBin, command, g.workspaceDir, spec.timeout)
+	job, err := g.jobs.StartWithEnv(g.shellBin, command, g.workspaceDir, spec.timeout, installEnv(spec, version))
 	if err != nil {
 		return errorResult("install_toolchain: start installer: %v", err)
 	}

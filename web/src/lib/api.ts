@@ -351,6 +351,7 @@ export interface ToolchainInfo {
   installed: boolean;
   path?: string;
   version?: string;
+  default_version: string;
 }
 
 export interface ToolchainList {
@@ -378,11 +379,16 @@ export function getToolchains(): Promise<ToolchainList> {
   return request<ToolchainList>('/api/v1/toolchains');
 }
 
-/** POST /api/v1/toolchains/{name}/install — start an async install job. */
-export function installToolchain(name: string): Promise<ToolchainInstall> {
-  return request<ToolchainInstall>(`/api/v1/toolchains/${encodeURIComponent(name)}/install`, {
-    method: 'POST',
-  });
+/**
+ * POST /api/v1/toolchains/{name}/install — start an async install job.
+ * A non-empty version pins that exact version (reinstalling even when a
+ * toolchain is already present); empty uses the script default.
+ */
+export function installToolchain(name: string, version = ''): Promise<ToolchainInstall> {
+  return request<ToolchainInstall>(
+    `/api/v1/toolchains/${encodeURIComponent(name)}/install`,
+    jsonInit('POST', version ? { version } : {}),
+  );
 }
 
 /** GET /api/v1/toolchains/jobs/{job_id} — install progress + log tail. */

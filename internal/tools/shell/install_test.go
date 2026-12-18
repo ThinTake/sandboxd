@@ -109,10 +109,10 @@ func TestStartToolchainInstallUnknownAndAlready(t *testing.T) {
 	group, _ := newTestShellGroup(t, func(o *Options) { o.ScriptsDir = t.TempDir() })
 	t.Setenv("PATH", binDir)
 
-	if _, err := group.StartToolchainInstall("python"); !errors.Is(err, ErrToolchainUnknown) {
+	if _, err := group.StartToolchainInstall("python", ""); !errors.Is(err, ErrToolchainUnknown) {
 		t.Fatalf("unknown toolchain err = %v, want ErrToolchainUnknown", err)
 	}
-	got, err := group.StartToolchainInstall("go")
+	got, err := group.StartToolchainInstall("go", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,14 +151,14 @@ func TestStartToolchainInstallAsyncRunsScript(t *testing.T) {
 	group, _ := newTestShellGroup(t, func(o *Options) { o.ScriptsDir = scriptsDir })
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/usr/bin:/bin")
 
-	got, err := group.StartToolchainInstall("rust")
+	got, err := group.StartToolchainInstall("rust", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Status != "running" || got.JobID == "" {
 		t.Fatalf("result = %+v, want running with job id", got)
 	}
-	if _, err := group.StartToolchainInstall("rust"); !errors.Is(err, ErrInstallInProgress) {
+	if _, err := group.StartToolchainInstall("rust", ""); !errors.Is(err, ErrInstallInProgress) {
 		t.Fatalf("second start err = %v, want ErrInstallInProgress", err)
 	}
 
@@ -183,5 +183,57 @@ func TestStartToolchainInstallAsyncRunsScript(t *testing.T) {
 	}
 	if _, ok := group.InstallJobStatus("no-such-job"); ok {
 		t.Error("unknown job id reported found")
+	}
+}
+
+func TestStartToolchainInstallVersionValidationAndPin(t *testing.T) {
+	group, _ := newTestShellGroup(t)
+	for _, tc := range []struct{ name, version string }{
+		{"go", "../evil"},
+		{"go", "1.x"},
+		{"node", "22"},
+		{"rust", "-nightly"},
+		{"rust", "a/b"},
+	} {
+		if _, err := group.StartToolchainInstall(tc.name, tc.version); !errors.Is(err, ErrToolchainVersionInvalid) {
+			t.Errorf("StartToolchainInstall(%q, %q) err = %v, want ErrToolchainVersionInvalid", tc.name, tc.version, err)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("script-run path requires a POSIX host; verified in Docker")
+	}
+	binDir := t.TempDir()
+	scriptsDir := t.TempDir()
+	tool := filepath.ToSlash(filepath.Join(binDir, "go"))
+	script := "#!/bin/sh\n" +
+		"echo pinned-go-version=$GO_VERSION force=$FORCE\n" +
+		"printf '#!/bin/sh\\necho go version go%s\\n' \"$GO_VERSION\" > '" + tool + "'\n" +
+		"chmod +x '" + tool + "' 2>/dev/null || true\n"
+	if err := os.WriteFile(filepath.Join(scriptsDir, "install-go.sh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	group2, _ := newTestShellGroup(t, func(o *Options) { o.ScriptsDir = scriptsDir })
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	got, err := group2.StartToolchainInstall("go", "1.99.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	var status InstallJobStatus
+	for time.Now().Before(deadline) {
+		status, _ = group2.InstallJobStatus(got.JobID)
+		if !status.Running {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if status.ExitCode != 0 || !strings.Contains(status.Tail, "pinned-go-version=1.99.0") || !strings.Contains(status.Tail, "force=1") {
+		t.Fatalf("job status = %+v, want exit 0 with pinned env in tail", status)
+	}
+	for _, st := range group2.ToolchainStatuses() {
+		if st.Name == "go" && (!st.Installed || !strings.Contains(st.Version, "1.99.0")) {
+			t.Fatalf("go status = %+v, want installed 1.99.0", st)
+		}
 	}
 }

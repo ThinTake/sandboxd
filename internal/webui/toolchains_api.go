@@ -1,7 +1,9 @@
 package webui
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/ThinTake/sandboxd/internal/tools/shell"
@@ -32,11 +34,23 @@ func (a *API) handleToolchainInstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "toolchain installs unavailable (shell tool group disabled)")
 		return
 	}
-	inst, err := a.toolchains.StartToolchainInstall(r.PathValue("name"))
+	// Optional JSON body {"version": "1.24.5"}; empty body = script default.
+	var reqBody struct {
+		Version string `json:"version"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+			return
+		}
+	}
+	inst, err := a.toolchains.StartToolchainInstall(r.PathValue("name"), reqBody.Version)
 	if err != nil {
 		switch {
 		case errors.Is(err, shell.ErrToolchainUnknown):
 			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, shell.ErrToolchainVersionInvalid):
+			writeError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, shell.ErrInstallInProgress):
 			writeError(w, http.StatusConflict, err.Error())
 		default:

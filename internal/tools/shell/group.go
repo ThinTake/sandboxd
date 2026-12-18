@@ -178,7 +178,8 @@ func (g *Group) Register(s *mcp.Server) error {
 		`{
   "type": "object",
   "properties": {
-    "name": {"type": "string", "enum": ["go", "node", "rust"], "description": "The toolchain to install."}
+    "name": {"type": "string", "enum": ["go", "node", "rust"], "description": "The toolchain to install."},
+    "version": {"type": "string", "description": "Optional pinned version (e.g. 1.24.5 for go, 22.14.0 for node, 1.82.0 or stable for rust). Omit for the script default. A pinned version reinstalls (FORCE=1) even when a toolchain is already present."}
   },
   "required": ["name"]
 }`,

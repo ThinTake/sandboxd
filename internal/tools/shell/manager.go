@@ -126,6 +126,11 @@ func (m *Manager) createLog(id string) (*os.File, string, error) {
 // Start launches shellBin -c command in the background. A positive timeout
 // kills the process tree when it expires; zero means no timeout.
 func (m *Manager) Start(shellBin, command, workdir string, timeout time.Duration) (*Job, error) {
+	return m.StartWithEnv(shellBin, command, workdir, timeout, nil)
+}
+
+// StartWithEnv is Start with extra environment entries appended for the job.
+func (m *Manager) StartWithEnv(shellBin, command, workdir string, timeout time.Duration, extraEnv []string) (*Job, error) {
 	id := m.newJobID()
 	logFile, logPath, err := m.createLog(id)
 	if err != nil {
@@ -135,6 +140,12 @@ func (m *Manager) Start(shellBin, command, workdir string, timeout time.Duration
 	cmd := exec.Command(shellBin, "-c", command)
 	cmd.Dir = workdir
 	cmd.Env = m.environ()
+	if len(extraEnv) > 0 {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env, extraEnv...)
+	}
 	configureProcessGroup(cmd)
 	// Both streams share the same *os.File, so os/exec does not need to copy
 	// through pipes and output order is preserved in the log.
