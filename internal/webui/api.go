@@ -8,10 +8,10 @@ import (
 	"net/http"
 
 	"github.com/coder/websocket"
-	"github.com/yourorg/sandboxd/internal/activity"
-	"github.com/yourorg/sandboxd/internal/agentenv"
-	"github.com/yourorg/sandboxd/internal/terminal"
-	"github.com/yourorg/sandboxd/internal/tools/files"
+	"github.com/ThinTake/sandboxd/internal/activity"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/terminal"
+	"github.com/ThinTake/sandboxd/internal/tools/files"
 )
 
 // Options configures the web UI API.

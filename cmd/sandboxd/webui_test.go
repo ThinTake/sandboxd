@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yourorg/sandboxd/internal/webui"
+	"github.com/ThinTake/sandboxd/internal/webui"
 )
 
 func TestWebUIRoutesAbsentWhenDisabled(t *testing.T) {

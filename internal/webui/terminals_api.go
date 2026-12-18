@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/yourorg/sandboxd/internal/terminal"
+	"github.com/ThinTake/sandboxd/internal/terminal"
 )
 
 type createTerminalRequest struct {

@@ -16,16 +16,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/yourorg/sandboxd/internal/activity"
-	"github.com/yourorg/sandboxd/internal/agentenv"
-	"github.com/yourorg/sandboxd/internal/auth"
-	"github.com/yourorg/sandboxd/internal/config"
-	"github.com/yourorg/sandboxd/internal/mcpserver"
-	"github.com/yourorg/sandboxd/internal/terminal"
-	"github.com/yourorg/sandboxd/internal/tools/code"
-	"github.com/yourorg/sandboxd/internal/tools/files"
-	"github.com/yourorg/sandboxd/internal/tools/shell"
-	"github.com/yourorg/sandboxd/internal/webui"
+	"github.com/ThinTake/sandboxd/internal/activity"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/auth"
+	"github.com/ThinTake/sandboxd/internal/config"
+	"github.com/ThinTake/sandboxd/internal/mcpserver"
+	"github.com/ThinTake/sandboxd/internal/terminal"
+	"github.com/ThinTake/sandboxd/internal/tools/code"
+	"github.com/ThinTake/sandboxd/internal/tools/files"
+	"github.com/ThinTake/sandboxd/internal/tools/shell"
+	"github.com/ThinTake/sandboxd/internal/webui"
 )
 
 const shutdownTimeout = 10 * time.Second

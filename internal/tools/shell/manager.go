@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/yourorg/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
 )
 
 // treeSignal identifies the portable signal requested for a process tree.

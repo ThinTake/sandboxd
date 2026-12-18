@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yourorg/sandboxd/internal/auth"
+	"github.com/ThinTake/sandboxd/internal/auth"
 )
 
 // fakeMCP records the request body it received and answers with a canned

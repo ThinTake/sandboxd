@@ -20,8 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/yourorg/sandboxd/internal/agentenv"
-	"github.com/yourorg/sandboxd/internal/tools/files"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/tools/files"
 )
 
 const (

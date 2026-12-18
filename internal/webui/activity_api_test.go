@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourorg/sandboxd/internal/activity"
-	"github.com/yourorg/sandboxd/internal/auth"
-	"github.com/yourorg/sandboxd/internal/terminal"
-	"github.com/yourorg/sandboxd/internal/tools/files"
+	"github.com/ThinTake/sandboxd/internal/activity"
+	"github.com/ThinTake/sandboxd/internal/auth"
+	"github.com/ThinTake/sandboxd/internal/terminal"
+	"github.com/ThinTake/sandboxd/internal/tools/files"
 )
 
 func newActivityTestServer(t *testing.T, store *activity.Store) *httptest.Server {

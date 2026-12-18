@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/yourorg/sandboxd/internal/config"
-	"github.com/yourorg/sandboxd/internal/mcpserver"
+	"github.com/ThinTake/sandboxd/internal/config"
+	"github.com/ThinTake/sandboxd/internal/mcpserver"
 )
 
 // stubToolGroup stands in for a later-phase group (for example the code group)

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yourorg/sandboxd/internal/config"
+	"github.com/ThinTake/sandboxd/internal/config"
 )
 
 const testAPIKey = "test-api-key"

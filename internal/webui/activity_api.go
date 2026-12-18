@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/yourorg/sandboxd/internal/activity"
+	"github.com/ThinTake/sandboxd/internal/activity"
 )
 
 // Activity endpoints (see internal/activity for the event contract):

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/yourorg/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
 )
 
 // DefaultScriptsDir is where the Docker image installs the toolchain

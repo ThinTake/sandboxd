@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/yourorg/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
 )
 
 // TestShellPathSettingsReachAgentShell is the end-to-end path for the web

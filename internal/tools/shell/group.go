@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/yourorg/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
 )
 
 // GroupName is the name reported by the shell tool group.

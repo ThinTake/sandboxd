@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/yourorg/sandboxd/internal/auth"
+	"github.com/ThinTake/sandboxd/internal/auth"
 )
 
 const testAPIKey = "test-api-key"

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourorg/sandboxd/internal/activity"
-	"github.com/yourorg/sandboxd/internal/mcpserver"
+	"github.com/ThinTake/sandboxd/internal/activity"
+	"github.com/ThinTake/sandboxd/internal/mcpserver"
 )
 
 // TestRouterActivityFeed verifies the production wiring end to end:

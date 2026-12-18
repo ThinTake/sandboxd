@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/coder/websocket"
-	"github.com/yourorg/sandboxd/internal/terminal"
+	"github.com/ThinTake/sandboxd/internal/terminal"
 )
 
 // clientControl is a text frame sent by the browser.

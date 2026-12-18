@@ -1,4 +1,4 @@
-module github.com/yourorg/sandboxd
+module github.com/ThinTake/sandboxd
 
 go 1.25.0
 

@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/yourorg/sandboxd/internal/auth"
-	"github.com/yourorg/sandboxd/internal/terminal"
-	"github.com/yourorg/sandboxd/internal/tools/files"
+	"github.com/ThinTake/sandboxd/internal/auth"
+	"github.com/ThinTake/sandboxd/internal/terminal"
+	"github.com/ThinTake/sandboxd/internal/tools/files"
 )
 
 const (

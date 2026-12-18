@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yourorg/sandboxd/internal/terminal"
-	"github.com/yourorg/sandboxd/internal/tools/files"
+	"github.com/ThinTake/sandboxd/internal/terminal"
+	"github.com/ThinTake/sandboxd/internal/tools/files"
 )
 
 func newStaticMux(t *testing.T) http.Handler {

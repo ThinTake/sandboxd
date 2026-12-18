@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/yourorg/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
 )
 
 func newTestShellGroup(t *testing.T, configure ...func(*Options)) (*Group, string) {

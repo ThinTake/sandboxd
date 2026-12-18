@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/yourorg/sandboxd/internal/agentenv"
+	"github.com/ThinTake/sandboxd/internal/agentenv"
 )
 
 // Shell PATH settings endpoints (see internal/agentenv for the store
