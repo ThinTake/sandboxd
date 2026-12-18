@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   classifyLinkText,
+  classifyMarkdownHref,
   findLinks,
   hasRequiredModifier,
   isMacPlatform,
@@ -384,5 +385,55 @@ describe('classifyLinkText', () => {
     assert.equal(classifyLinkText('Makefile').kind, 'other');
     assert.equal(classifyLinkText('hello').kind, 'other');
     assert.equal(classifyLinkText('../../').kind, 'other');
+  });
+});
+
+describe('classifyMarkdownHref', () => {
+  const cwd = '/workspace/docs';
+
+  it('resolves relative and absolute file hrefs against the linking file', () => {
+    assert.deepEqual(classifyMarkdownHref('./other.md', cwd), {
+      kind: 'file',
+      path: '/workspace/docs/other.md',
+    });
+    assert.deepEqual(classifyMarkdownHref('../src/main.go', cwd), {
+      kind: 'file',
+      path: '/workspace/src/main.go',
+    });
+    assert.deepEqual(classifyMarkdownHref('/workspace/Makefile', cwd), {
+      kind: 'file',
+      path: '/workspace/Makefile',
+    });
+    assert.deepEqual(classifyMarkdownHref('my%20file.txt', cwd), {
+      kind: 'file',
+      path: '/workspace/docs/my file.txt',
+    });
+    assert.deepEqual(classifyMarkdownHref('file:///workspace/src/main.go', cwd), {
+      kind: 'file',
+      path: '/workspace/src/main.go',
+    });
+  });
+
+  it('drops query and fragment', () => {
+    assert.deepEqual(classifyMarkdownHref('other.md?x=1#Heading', cwd), {
+      kind: 'file',
+      path: '/workspace/docs/other.md',
+    });
+  });
+
+  it('leaves external, protocol-relative and in-page hrefs alone', () => {
+    for (const href of [
+      'https://example.com/a',
+      'http://localhost:8080/ui/',
+      'mailto:someone@example.com',
+      '//example.com/a',
+      '#heading',
+      '?query=1',
+      '',
+    ]) {
+      assert.notEqual(classifyMarkdownHref(href, cwd).kind, 'file', href);
+    }
+    assert.deepEqual(classifyMarkdownHref('#heading', cwd), { kind: 'ignore' });
+    assert.deepEqual(classifyMarkdownHref('https://example.com/a', cwd), { kind: 'external' });
   });
 });

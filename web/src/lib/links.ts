@@ -478,3 +478,41 @@ export function shouldActivateLink(text: string, event: LinkEventLike, isMac: bo
   if (classifyLinkText(text).kind === 'other') return false;
   return hasRequiredModifier(event, isMac);
 }
+
+// --- Markdown preview links -------------------------------------------------
+//
+// Unlike terminal output, a Markdown link is explicit, so any scheme-less
+// href is a file candidate (no prose heuristics): the caller existence-
+// checks the resolved path before opening it. Query/fragment are dropped.
+
+export type MarkdownHrefTarget =
+  | { kind: 'file'; path: string }
+  | { kind: 'external' }
+  | { kind: 'ignore' };
+
+/** Classify a Markdown `href` against the linking file's directory (`cwd`). */
+export function classifyMarkdownHref(href: string, cwd: string): MarkdownHrefTarget {
+  const t = href.trim();
+  if (!t || t.startsWith('#') || t.startsWith('?')) return { kind: 'ignore' };
+  if (t.startsWith('//')) return { kind: 'external' };
+
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(t)?.[1];
+  // A single-letter scheme is a Windows drive path, not a scheme.
+  if (scheme && scheme.length > 1) {
+    if (/^file$/i.test(scheme)) {
+      const rawPath = fileUriToPath(t);
+      return rawPath ? { kind: 'file', path: resolveFilePath(cwd, rawPath) } : { kind: 'ignore' };
+    }
+    return { kind: 'external' };
+  }
+
+  const cut = t.search(/[?#]/);
+  let rawPath = cut >= 0 ? t.slice(0, cut) : t;
+  if (!rawPath) return { kind: 'ignore' };
+  try {
+    rawPath = decodeURIComponent(rawPath);
+  } catch {
+    return { kind: 'ignore' };
+  }
+  return { kind: 'file', path: resolveFilePath(cwd, rawPath) };
+}

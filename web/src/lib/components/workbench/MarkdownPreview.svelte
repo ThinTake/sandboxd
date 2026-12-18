@@ -1,6 +1,9 @@
 <script lang="ts">
   import DOMPurify from 'dompurify';
   import { marked } from 'marked';
+  import { listFiles, parentPath } from '#lib/api.js';
+  import { baseName } from '#lib/fileKind.js';
+  import { classifyMarkdownHref } from '#lib/links.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
 
   let { docId }: { docId: string } = $props();
@@ -24,10 +27,38 @@
     const clean = DOMPurify.sanitize(rendered);
     return clean.replace(/<a\s/gi, '<a target="_blank" rel="noopener noreferrer" ');
   });
+
+  // File links must open in an editor tab, not a new browser tab (which
+  // 404s): intercept the click, resolve against this file's directory, and
+  // existence-check like terminal links do. External links keep the
+  // target="_blank" behaviour added above.
+  async function onArticleClick(event: MouseEvent) {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const anchor = target.closest('a[href]');
+    const href = anchor?.getAttribute('href');
+    if (!href) return;
+    const doc = workbench.docs[docId];
+    if (!doc) return;
+    const classified = classifyMarkdownHref(href, parentPath(doc.path));
+    if (classified.kind !== 'file') return;
+    event.preventDefault();
+    const name = baseName(classified.path);
+    if (!name) return;
+    try {
+      const listing = await listFiles(parentPath(classified.path));
+      if (!listing.entries.some((e) => e.name === name && !e.is_dir)) return;
+    } catch {
+      return;
+    }
+    workbench.openFile(classified.path, { focus: true });
+  }
 </script>
 
 <div class="h-full overflow-auto bg-background">
-  <article class="markdown-body mx-auto max-w-3xl px-5 py-4 sm:px-8 sm:py-6">
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <article class="markdown-body px-5 py-4 sm:px-8 sm:py-6" onclick={onArticleClick}>
     {@html html}
   </article>
 </div>
