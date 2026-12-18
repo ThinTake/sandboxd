@@ -115,6 +115,12 @@ The Go binary embeds the built web UI, so run `make web` before plain
 `go build` / `go test` on a fresh checkout (the generated output is
 gitignored). Docker builds handle this for you.
 
+## AI-assisted
+
+This project was built with AI assistance: AI coding agents helped write and
+test the code, under the direction of the creator, Hardik Choudhary
+(ThinTake), who reviews and maintains it.
+
 ## License
 
 MIT — see [LICENSE](LICENSE). Copyright © 2026 ThinTake (Hardik Choudhary).
