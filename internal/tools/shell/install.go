@@ -57,6 +57,11 @@ var toolchainInstallers = map[string]toolchainSpec{
 		timeout: 15 * time.Minute, envVar: "RUST_TOOLCHAIN", defaultVersion: "stable",
 		versionPattern: regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`),
 	},
+	"bun": {
+		script: "install-bun.sh", binary: "bun", versionArgs: []string{"--version"},
+		timeout: 10 * time.Minute, envVar: "BUN_VERSION", defaultVersion: "latest",
+		versionPattern: regexp.MustCompile(`^(latest|v?\d+\.\d+\.\d+)$`),
+	},
 }
 
 // ToolchainStatus is one toolchain's installed state for the web UI.
@@ -64,9 +69,17 @@ type ToolchainStatus struct {
 	Name           string `json:"name"`
 	Binary         string `json:"binary"`
 	Installed      bool   `json:"installed"`
+	Managed        bool   `json:"managed"`
 	Path           string `json:"path,omitempty"`
 	Version        string `json:"version,omitempty"`
 	DefaultVersion string `json:"default_version"`
+}
+
+// ToolchainUninstall describes a completed managed uninstall.
+type ToolchainUninstall struct {
+	Name    string   `json:"name"`
+	Status  string   `json:"status"` // uninstalled
+	Removed []string `json:"removed"`
 }
 
 // ToolchainInstall describes a started (or already-present) install.
@@ -93,6 +106,7 @@ var (
 	ErrToolchainUnknown        = errors.New("unknown toolchain")
 	ErrInstallInProgress       = errors.New("another toolchain installation is already in progress")
 	ErrToolchainVersionInvalid = errors.New("invalid toolchain version")
+	ErrToolchainNotManaged     = errors.New("toolchain is not managed by sandboxd in the agent home")
 )
 
 // ToolchainNames returns the installable toolchain names, sorted.
@@ -116,10 +130,139 @@ func (g *Group) ToolchainStatuses() []ToolchainStatus {
 			st.Installed = true
 			st.Path = path
 			st.Version = toolchainVersion(path, spec.versionArgs)
+			st.Managed = isManagedToolchainPath(name, path)
 		}
 		statuses = append(statuses, st)
 	}
 	return statuses
+}
+
+// managedRootsFor returns the home-relative directories an installer owns
+// for a toolchain; a resolved binary under any of them was installed by
+// sandboxd's scripts (as opposed to a system-wide/manual install).
+func managedRootsFor(name, home string) []string {
+	gopathBin := filepath.Join(envOr("GOPATH", filepath.Join(home, "go")), "bin")
+	prefixBin := filepath.Join(envOr("NPM_CONFIG_PREFIX", filepath.Join(home, ".npm-global")), "bin")
+	switch name {
+	case "go":
+		return []string{filepath.Join(home, ".local", "go"), gopathBin}
+	case "node":
+		return []string{filepath.Join(home, ".local", "node"), prefixBin}
+	case "rust":
+		return []string{
+			envOr("CARGO_HOME", filepath.Join(home, ".cargo")),
+			envOr("RUSTUP_HOME", filepath.Join(home, ".rustup")),
+		}
+	case "bun":
+		return []string{filepath.Join(home, ".bun"), prefixBin}
+	}
+	return nil
+}
+
+// uninstallPathsFor lists exactly what an uninstall removes: the managed
+// install trees plus the PATH links/wrappers the scripts created.
+func uninstallPathsFor(name, home string) []string {
+	gopathBin := filepath.Join(envOr("GOPATH", filepath.Join(home, "go")), "bin")
+	prefixBin := filepath.Join(envOr("NPM_CONFIG_PREFIX", filepath.Join(home, ".npm-global")), "bin")
+	switch name {
+	case "go":
+		return []string{
+			filepath.Join(home, ".local", "go"),
+			filepath.Join(gopathBin, "go"),
+			filepath.Join(gopathBin, "gofmt"),
+		}
+	case "node":
+		return []string{
+			filepath.Join(home, ".local", "node"),
+			filepath.Join(prefixBin, "node"),
+			filepath.Join(prefixBin, "npm"),
+			filepath.Join(prefixBin, "npx"),
+			filepath.Join(prefixBin, "corepack"),
+		}
+	case "rust":
+		return []string{
+			envOr("CARGO_HOME", filepath.Join(home, ".cargo")),
+			envOr("RUSTUP_HOME", filepath.Join(home, ".rustup")),
+		}
+	case "bun":
+		return []string{
+			filepath.Join(home, ".bun"),
+			filepath.Join(prefixBin, "bun"),
+		}
+	}
+	return nil
+}
+
+func envOr(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func isManagedToolchainPath(name, path string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	for _, root := range managedRootsFor(name, home) {
+		rootAbs, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		if abs == rootAbs || strings.HasPrefix(abs, rootAbs+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// UninstallToolchain removes a sandboxd-managed toolchain install (its home
+// install tree and PATH links) under the same install lock installs use, so
+// an install/uninstall pair cannot race. Binaries resolved outside the
+// managed roots (e.g. system-wide installs) are refused with
+// ErrToolchainNotManaged — nothing outside the agent home is ever deleted.
+func (g *Group) UninstallToolchain(name string) (ToolchainUninstall, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	spec, ok := toolchainInstallers[name]
+	if !ok {
+		return ToolchainUninstall{}, fmt.Errorf("%w %q (valid names: %s)", ErrToolchainUnknown, name, strings.Join(g.ToolchainNames(), ", "))
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ToolchainUninstall{}, fmt.Errorf("locate agent home: %w", err)
+	}
+	path, lookupErr := agentenv.Lookup(spec.binary, g.pathDirs())
+	if lookupErr != nil || !isManagedToolchainPath(name, path) {
+		return ToolchainUninstall{}, fmt.Errorf("%w: %s", ErrToolchainNotManaged, name)
+	}
+	if !g.installMu.TryLock() {
+		return ToolchainUninstall{}, ErrInstallInProgress
+	}
+	defer g.installMu.Unlock()
+
+	removed := []string{}
+	for _, target := range uninstallPathsFor(name, home) {
+		abs, err := filepath.Abs(target)
+		if err != nil || (abs != home && !strings.HasPrefix(abs, home+string(filepath.Separator))) {
+			continue // never delete outside the agent home
+		}
+		if _, err := os.Lstat(abs); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(abs); err != nil {
+			return ToolchainUninstall{}, fmt.Errorf("remove %s: %w", abs, err)
+		}
+		removed = append(removed, abs)
+	}
+	if len(removed) == 0 {
+		return ToolchainUninstall{}, fmt.Errorf("%w: %s (no managed files found)", ErrToolchainNotManaged, name)
+	}
+	return ToolchainUninstall{Name: name, Status: "uninstalled", Removed: removed}, nil
 }
 
 func toolchainVersion(path string, args []string) string {

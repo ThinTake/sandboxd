@@ -18,6 +18,7 @@ func TestToolchainEndpointsUnavailableWithoutShellGroup(t *testing.T) {
 	}{
 		{"list", api.handleToolchainList, "/api/v1/toolchains"},
 		{"install", api.handleToolchainInstall, "/api/v1/toolchains/go/install"},
+		{"uninstall", api.handleToolchainUninstall, "/api/v1/toolchains/go/uninstall"},
 		{"job", api.handleToolchainJob, "/api/v1/toolchains/jobs/abc"},
 	}
 	for _, tc := range cases {

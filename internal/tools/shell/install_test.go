@@ -14,7 +14,7 @@ import (
 func TestInstallToolchainInvalidName(t *testing.T) {
 	group, _ := newTestShellGroup(t)
 	result := group.installToolchain(context.Background(), installToolchainArgs{Name: "python"})
-	requireToolError(t, result, "unknown toolchain", "go, node, rust")
+	requireToolError(t, result, "unknown toolchain", "bun, go, node, rust")
 }
 
 func TestInstallToolchainMissingScript(t *testing.T) {
@@ -120,8 +120,8 @@ func TestStartToolchainInstallUnknownAndAlready(t *testing.T) {
 		t.Fatalf("result = %+v, want already_installed with path", got)
 	}
 	statuses := group.ToolchainStatuses()
-	if len(statuses) != 3 {
-		t.Fatalf("statuses = %d entries, want 3", len(statuses))
+	if len(statuses) != 4 {
+		t.Fatalf("statuses = %d entries, want 4", len(statuses))
 	}
 	for _, st := range statuses {
 		if st.Name == "go" && !st.Installed {
@@ -194,6 +194,8 @@ func TestStartToolchainInstallVersionValidationAndPin(t *testing.T) {
 		{"node", "22"},
 		{"rust", "-nightly"},
 		{"rust", "a/b"},
+		{"bun", "1.2"},
+		{"bun", "../evil"},
 	} {
 		if _, err := group.StartToolchainInstall(tc.name, tc.version); !errors.Is(err, ErrToolchainVersionInvalid) {
 			t.Errorf("StartToolchainInstall(%q, %q) err = %v, want ErrToolchainVersionInvalid", tc.name, tc.version, err)
@@ -235,5 +237,73 @@ func TestStartToolchainInstallVersionValidationAndPin(t *testing.T) {
 		if st.Name == "go" && (!st.Installed || !strings.Contains(st.Version, "1.99.0")) {
 			t.Fatalf("go status = %+v, want installed 1.99.0", st)
 		}
+	}
+}
+
+func TestUninstallToolchainManagedRust(t *testing.T) {
+	home := t.TempDir()
+	cargoHome := filepath.Join(home, ".cargo")
+	rustupHome := filepath.Join(home, ".rustup")
+	binDir := filepath.Join(cargoHome, "bin")
+	for _, dir := range []string{binDir, rustupHome} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "rustc"), []byte("#!/bin/sh\necho fake-rustc\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rustupHome, "marker"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	group, _ := newTestShellGroup(t, func(o *Options) { o.ScriptsDir = t.TempDir() })
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CARGO_HOME", cargoHome)
+	t.Setenv("RUSTUP_HOME", rustupHome)
+	t.Setenv("PATH", binDir)
+
+	for _, st := range group.ToolchainStatuses() {
+		if st.Name == "rust" && (!st.Installed || !st.Managed) {
+			t.Fatalf("rust status = %+v, want installed+managed", st)
+		}
+	}
+	if _, err := group.UninstallToolchain("python"); !errors.Is(err, ErrToolchainUnknown) {
+		t.Fatalf("unknown uninstall err = %v, want ErrToolchainUnknown", err)
+	}
+	got, err := group.UninstallToolchain("rust")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "uninstalled" || len(got.Removed) != 2 {
+		t.Fatalf("uninstall = %+v, want uninstalled with 2 removed paths", got)
+	}
+	for _, dir := range []string{cargoHome, rustupHome} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("managed dir %s still exists after uninstall (err=%v)", dir, err)
+		}
+	}
+	if _, err := group.UninstallToolchain("rust"); !errors.Is(err, ErrToolchainNotManaged) {
+		t.Fatalf("second uninstall err = %v, want ErrToolchainNotManaged", err)
+	}
+}
+
+func TestUninstallToolchainRefusesUnmanaged(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	goBin := filepath.Join(binDir, "go")
+	if err := os.WriteFile(goBin, []byte("#!/bin/sh\necho fake go\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	group, _ := newTestShellGroup(t, func(o *Options) { o.ScriptsDir = t.TempDir() })
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", binDir)
+
+	if _, err := group.UninstallToolchain("go"); !errors.Is(err, ErrToolchainNotManaged) {
+		t.Fatalf("unmanaged uninstall err = %v, want ErrToolchainNotManaged", err)
+	}
+	if _, err := os.Stat(goBin); err != nil {
+		t.Fatalf("unmanaged binary was deleted: %v", err)
 	}
 }

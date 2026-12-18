@@ -16,6 +16,7 @@ export const TOOLCHAIN_LABELS: Record<string, string> = {
   go: 'Go',
   node: 'Node.js',
   rust: 'Rust',
+  bun: 'Bun',
 };
 
 export function toolchainLabel(name: string): string {

@@ -22,6 +22,7 @@ describe('toolchainLabel', () => {
     assert.equal(toolchainLabel('go'), 'Go');
     assert.equal(toolchainLabel('node'), 'Node.js');
     assert.equal(toolchainLabel('rust'), 'Rust');
+    assert.equal(toolchainLabel('bun'), 'Bun');
     assert.equal(toolchainLabel('zig'), 'zig');
   });
 });

@@ -119,6 +119,7 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 
 	mount("GET /api/v1/toolchains", a.handleToolchainList)
 	mount("POST /api/v1/toolchains/{name}/install", a.handleToolchainInstall)
+	mount("POST /api/v1/toolchains/{name}/uninstall", a.handleToolchainUninstall)
 	mount("GET /api/v1/toolchains/jobs/{job_id}", a.handleToolchainJob)
 
 	mount("GET /api/v1/settings/shell-path", a.handleShellPathGet)

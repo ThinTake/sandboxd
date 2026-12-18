@@ -349,9 +349,17 @@ export interface ToolchainInfo {
   name: string;
   binary: string;
   installed: boolean;
+  /** True when installed by sandboxd's scripts into the agent home. */
+  managed: boolean;
   path?: string;
   version?: string;
   default_version: string;
+}
+
+export interface ToolchainUninstall {
+  name: string;
+  status: string;
+  removed: string[];
 }
 
 export interface ToolchainList {
@@ -388,6 +396,14 @@ export function installToolchain(name: string, version = ''): Promise<ToolchainI
   return request<ToolchainInstall>(
     `/api/v1/toolchains/${encodeURIComponent(name)}/install`,
     jsonInit('POST', version ? { version } : {}),
+  );
+}
+
+/** POST /api/v1/toolchains/{name}/uninstall — remove a managed install. */
+export function uninstallToolchain(name: string): Promise<ToolchainUninstall> {
+  return request<ToolchainUninstall>(
+    `/api/v1/toolchains/${encodeURIComponent(name)}/uninstall`,
+    { method: 'POST' },
   );
 }
 

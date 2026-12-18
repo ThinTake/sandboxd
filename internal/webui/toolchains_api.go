@@ -65,6 +65,28 @@ func (a *API) handleToolchainInstall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, inst)
 }
 
+func (a *API) handleToolchainUninstall(w http.ResponseWriter, r *http.Request) {
+	if a.toolchains == nil {
+		writeError(w, http.StatusServiceUnavailable, "toolchain installs unavailable (shell tool group disabled)")
+		return
+	}
+	res, err := a.toolchains.UninstallToolchain(r.PathValue("name"))
+	if err != nil {
+		switch {
+		case errors.Is(err, shell.ErrToolchainUnknown):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, shell.ErrToolchainNotManaged):
+			writeError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, shell.ErrInstallInProgress):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (a *API) handleToolchainJob(w http.ResponseWriter, r *http.Request) {
 	if a.toolchains == nil {
 		writeError(w, http.StatusServiceUnavailable, "toolchain installs unavailable (shell tool group disabled)")

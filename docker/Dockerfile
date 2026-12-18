@@ -66,9 +66,11 @@ COPY docker/installers/ /usr/local/lib/sandboxd/installers/
 RUN chmod 0755 /usr/local/lib/sandboxd/installers/install-go.sh \
         /usr/local/lib/sandboxd/installers/install-node.sh \
         /usr/local/lib/sandboxd/installers/install-rust.sh \
+        /usr/local/lib/sandboxd/installers/install-bun.sh \
     && ln -sf ../lib/sandboxd/installers/install-go.sh /usr/local/bin/install-go \
     && ln -sf ../lib/sandboxd/installers/install-node.sh /usr/local/bin/install-node \
-    && ln -sf ../lib/sandboxd/installers/install-rust.sh /usr/local/bin/install-rust
+    && ln -sf ../lib/sandboxd/installers/install-rust.sh /usr/local/bin/install-rust \
+    && ln -sf ../lib/sandboxd/installers/install-bun.sh /usr/local/bin/install-bun
 
 # uv (modern Python package/project manager) single binaries.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv

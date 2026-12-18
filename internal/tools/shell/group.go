@@ -174,12 +174,12 @@ func (g *Group) Register(s *mcp.Server) error {
 
 	s.AddTool(toolDefinition(
 		"install_toolchain",
-		"Install an on-demand language toolchain (go, node, or rust) by running its installer script. Python 3 and bash are preinstalled; this adds the rest. The install runs under the agent's home directory, so it persists across container recreations, and is idempotent — calling it when the toolchain is already present reports already_installed. It can take several minutes (rust the longest); only one install runs at a time. Afterwards the runtime is usable via code_run and new shells.",
+		"Install an on-demand language toolchain (go, node, rust, or bun) by running its installer script. Python 3 and bash are preinstalled; this adds the rest. The install runs under the agent's home directory, so it persists across container recreations, and is idempotent — calling it when the toolchain is already present reports already_installed. It can take several minutes (rust the longest); only one install runs at a time. Afterwards the runtime is usable via code_run and new shells.",
 		`{
   "type": "object",
   "properties": {
-    "name": {"type": "string", "enum": ["go", "node", "rust"], "description": "The toolchain to install."},
-    "version": {"type": "string", "description": "Optional pinned version (e.g. 1.24.5 for go, 22.14.0 for node, 1.82.0 or stable for rust). Omit for the script default. A pinned version reinstalls (FORCE=1) even when a toolchain is already present."}
+    "name": {"type": "string", "enum": ["go", "node", "rust", "bun"], "description": "The toolchain to install."},
+    "version": {"type": "string", "description": "Optional pinned version (e.g. 1.24.5 for go, 22.14.0 for node, 1.82.0 or stable for rust, 1.2.19 or latest for bun). Omit for the script default. A pinned version reinstalls (FORCE=1) even when a toolchain is already present."}
   },
   "required": ["name"]
 }`,

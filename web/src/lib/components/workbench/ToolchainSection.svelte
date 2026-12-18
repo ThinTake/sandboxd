@@ -1,15 +1,18 @@
 <script lang="ts">
   import { Alert, AlertDescription, AlertTitle } from '#lib/components/ui/alert/index.js';
+  import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
   import { Badge } from '#lib/components/ui/badge/index.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import { Input } from '#lib/components/ui/input/index.js';
   import { Progress } from '#lib/components/ui/progress/index.js';
   import { Spinner } from '#lib/components/ui/spinner/index.js';
   import DownloadIcon from '@lucide/svelte/icons/download';
+  import Trash2Icon from '@lucide/svelte/icons/trash-2';
   import {
     getInstallJob,
     getToolchains,
     installToolchain,
+    uninstallToolchain,
     type ToolchainInfo,
   } from '#lib/api.js';
   import { formatUptime } from '#lib/processes.js';
@@ -43,6 +46,36 @@
       .map(([name]) => name),
   );
   const anyRunning = $derived(runningNames.length > 0);
+
+  // Uninstall confirmation: name pending confirmation, and the one currently
+  // being removed (buttons disable while unsettled).
+  let confirmName = $state<string | null>(null);
+  let uninstalling = $state<string | null>(null);
+  const confirmInfo = $derived(statuses.find((s) => s.name === confirmName) ?? null);
+
+  async function confirmUninstall() {
+    const name = confirmName;
+    if (!name || uninstalling) return;
+    uninstalling = name;
+    confirmName = null;
+    try {
+      await uninstallToolchain(name);
+      if (!alive) return;
+      const { [name]: _run, ...restRuns } = runs;
+      runs = restRuns;
+      const { [name]: _ver, ...restVersions } = versions;
+      versions = restVersions;
+      await load();
+    } catch (err) {
+      if (!alive) return;
+      errors = {
+        ...errors,
+        [name]: err instanceof Error ? err.message : 'Failed to uninstall.',
+      };
+    } finally {
+      uninstalling = null;
+    }
+  }
 
   async function load() {
     try {
@@ -143,9 +176,9 @@
 <div class="mt-4 border-t border-border/70 pt-3">
   <h3 class="text-xs font-medium">Language toolchains</h3>
   <p class="mt-0.5 text-[11px] text-muted-foreground">
-    Go, Node.js, and Rust install on demand into the agent home (persisted in Docker). One install
-    at a time. Leave the version empty for the default, or pin one (e.g. Go 1.24.5, Node 20.18.0,
-    Rust 1.82.0) to install — or reinstall — that exact version.
+    Go, Node.js, Rust, and Bun install on demand into the agent home (persisted in Docker). One
+    install at a time. Leave the version empty for the default, or pin one (e.g. Go 1.24.5, Node
+    20.18.0, Rust 1.82.0, Bun 1.2.19) to install — or reinstall — that exact version.
   </p>
 
   {#if loadError && !loaded}
@@ -239,6 +272,27 @@
             </div>
           {/if}
 
+          {#if info.installed && info.managed && !run?.running}
+            <div class="mt-1.5 flex justify-end">
+              <Button
+                size="xs"
+                variant="outline"
+                class="text-destructive hover:text-destructive"
+                disabled={installing || anyRunning || uninstalling !== null}
+                title={`Uninstall ${toolchainLabel(info.name)}`}
+                onclick={() => (confirmName = info.name)}
+              >
+                {#if uninstalling === info.name}
+                  <Spinner data-icon="inline-start" />
+                  Uninstalling…
+                {:else}
+                  <Trash2Icon data-icon="inline-start" />
+                  Uninstall
+                {/if}
+              </Button>
+            </div>
+          {/if}
+
           {#if errors[info.name]}
             <Alert variant="destructive" class="mt-1.5">
               <AlertTitle class="text-xs">Install failed to start</AlertTitle>
@@ -249,4 +303,29 @@
       {/each}
     </div>
   {/if}
+
+  <AlertDialog.Root
+    open={confirmName !== null}
+    onOpenChange={(open) => !open && (confirmName = null)}
+  >
+    <AlertDialog.Content>
+      <AlertDialog.Header>
+        <AlertDialog.Title>
+          Uninstall {confirmInfo ? toolchainLabel(confirmInfo.name) : ''}?
+        </AlertDialog.Title>
+        <AlertDialog.Description>
+          This removes the sandbox-managed
+          {confirmInfo ? toolchainLabel(confirmInfo.name) : ''} install
+          {confirmInfo?.version ? `(${confirmInfo.version})` : ''} from the agent home, including
+          its `bin` links. Your workspace files are untouched. This cannot be undone.
+        </AlertDialog.Description>
+      </AlertDialog.Header>
+      <AlertDialog.Footer>
+        <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
+        <AlertDialog.Action variant="destructive" onclick={() => void confirmUninstall()}>
+          Uninstall
+        </AlertDialog.Action>
+      </AlertDialog.Footer>
+    </AlertDialog.Content>
+  </AlertDialog.Root>
 </div>
