@@ -51,7 +51,7 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - sandbox-network
+      - sandboxd-network
 
   tunnel:
     container_name: cloudflare-tunnel
@@ -66,12 +66,12 @@ services:
       TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
     command: tunnel --no-autoupdate run
     networks:
-      - sandbox-network
+      - sandboxd-network
 
 volumes:
   sandboxd-workspace:
   sandboxd-home:
 
 networks:
-  sandbox-network:
+  sandboxd-network:
     driver: bridge
