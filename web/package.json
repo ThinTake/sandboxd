@@ -11,7 +11,7 @@
     "build": "node scripts/clean.mjs && vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --test src/lib/fileKind.test.ts src/lib/links.test.ts src/lib/upload.test.ts src/lib/selection.test.ts src/lib/activity.test.ts src/lib/processes.test.ts src/lib/shellPath.test.ts src/lib/workspace/layout.test.ts src/lib/workspace/terminals.test.ts"
+    "test": "node --test src/lib/fileKind.test.ts src/lib/links.test.ts src/lib/upload.test.ts src/lib/selection.test.ts src/lib/activity.test.ts src/lib/processes.test.ts src/lib/toolchains.test.ts src/lib/shellPath.test.ts src/lib/workspace/layout.test.ts src/lib/workspace/terminals.test.ts"
   },
   "devDependencies": {
     "@internationalized/date": "^3.12.0",

@@ -31,9 +31,11 @@ esac
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+echo "Downloading Node.js ${NODE_VERSION} (linux-${NODEARCH})..."
 # .tar.gz (not .tar.xz): the slim image ships gzip but not xz-utils.
-curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODEARCH}.tar.gz" -o "$tmp/node.tar.gz"
+curl -fL --progress-bar "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODEARCH}.tar.gz" -o "$tmp/node.tar.gz"
 
+echo "Extracting Node.js to ${NODE_DEST}..."
 rm -rf "$NODE_DEST"
 mkdir -p "$HOME/.local" "$PREFIX_BIN"
 tar -xzf "$tmp/node.tar.gz" -C "$HOME/.local"

@@ -30,8 +30,10 @@ esac
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-${GOARCH}.tar.gz" -o "$tmp/go.tar.gz"
+echo "Downloading Go ${GO_VERSION} (linux-${GOARCH})..."
+curl -fL --progress-bar "https://dl.google.com/go/go${GO_VERSION}.linux-${GOARCH}.tar.gz" -o "$tmp/go.tar.gz"
 
+echo "Extracting Go to ${GOROOT_DEST}..."
 rm -rf "$GOROOT_DEST"
 mkdir -p "$HOME/.local" "$GOPATH_BIN"
 # The tarball has a single top-level go/ directory.

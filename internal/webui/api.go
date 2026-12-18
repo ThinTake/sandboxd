@@ -11,6 +11,7 @@ import (
 	"github.com/ThinTake/sandboxd/internal/agentenv"
 	"github.com/ThinTake/sandboxd/internal/terminal"
 	"github.com/ThinTake/sandboxd/internal/tools/files"
+	"github.com/ThinTake/sandboxd/internal/tools/shell"
 	"github.com/coder/websocket"
 )
 
@@ -43,6 +44,10 @@ type Options struct {
 	// as "mcp-shell" instead of the generic daemon-descendant "mcp". It may
 	// be nil: classification by daemon ancestry still applies.
 	JobPIDs func() map[int]bool
+	// Toolchains is the shell tool group backing the toolchain install
+	// endpoints. It may be nil: those endpoints then answer 503 while every
+	// other route keeps working.
+	Toolchains *shell.Group
 }
 
 // API owns the web UI HTTP handlers.
@@ -53,6 +58,7 @@ type API struct {
 	activity       *activity.Store
 	pathStore      *agentenv.Store
 	jobPIDs        func() map[int]bool
+	toolchains     *shell.Group
 	acceptOptions  websocket.AcceptOptions
 }
 
@@ -71,6 +77,7 @@ func New(opts Options) (*API, error) {
 		activity:       opts.Activity,
 		pathStore:      opts.PathStore,
 		jobPIDs:        opts.JobPIDs,
+		toolchains:     opts.Toolchains,
 		acceptOptions: websocket.AcceptOptions{
 			OriginPatterns:     opts.OriginPatterns,
 			InsecureSkipVerify: opts.InsecureSkipVerify,
@@ -109,6 +116,10 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 	mount("DELETE /api/v1/activity", a.handleActivityClear)
 
 	mount("GET /api/v1/processes", a.handleProcessList)
+
+	mount("GET /api/v1/toolchains", a.handleToolchainList)
+	mount("POST /api/v1/toolchains/{name}/install", a.handleToolchainInstall)
+	mount("GET /api/v1/toolchains/jobs/{job_id}", a.handleToolchainJob)
 
 	mount("GET /api/v1/settings/shell-path", a.handleShellPathGet)
 	mount("PUT /api/v1/settings/shell-path", a.handleShellPathPut)

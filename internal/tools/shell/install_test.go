@@ -2,11 +2,13 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInstallToolchainInvalidName(t *testing.T) {
@@ -96,5 +98,90 @@ func TestInstallToolchainRunsScript(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(binDir, "rustc")); err != nil {
 		t.Fatalf("fake rustc binary not created: %v", err)
+	}
+}
+
+func TestStartToolchainInstallUnknownAndAlready(t *testing.T) {
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "go"), []byte("#!/bin/sh\necho 'go version go1.25.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	group, _ := newTestShellGroup(t, func(o *Options) { o.ScriptsDir = t.TempDir() })
+	t.Setenv("PATH", binDir)
+
+	if _, err := group.StartToolchainInstall("python"); !errors.Is(err, ErrToolchainUnknown) {
+		t.Fatalf("unknown toolchain err = %v, want ErrToolchainUnknown", err)
+	}
+	got, err := group.StartToolchainInstall("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "already_installed" || got.BinaryPath == "" {
+		t.Fatalf("result = %+v, want already_installed with path", got)
+	}
+	statuses := group.ToolchainStatuses()
+	if len(statuses) != 3 {
+		t.Fatalf("statuses = %d entries, want 3", len(statuses))
+	}
+	for _, st := range statuses {
+		if st.Name == "go" && !st.Installed {
+			t.Fatalf("go status = %+v, want installed", st)
+		}
+		if st.Name == "go" && runtime.GOOS != "windows" && !strings.Contains(st.Version, "go1.25.0") {
+			t.Fatalf("go status = %+v, want probed version", st)
+		}
+	}
+}
+
+func TestStartToolchainInstallAsyncRunsScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script-run path requires a POSIX host; verified in Docker")
+	}
+	binDir := t.TempDir()
+	scriptsDir := t.TempDir()
+	tool := filepath.ToSlash(filepath.Join(binDir, "rustc"))
+	script := "#!/bin/sh\n" +
+		"printf '#!/bin/sh\\necho fake-rustc-1.0\\n' > '" + tool + "'\n" +
+		"chmod +x '" + tool + "' 2>/dev/null || true\n" +
+		"echo installing-rust\n" +
+		"echo installed-ok\n"
+	if err := os.WriteFile(filepath.Join(scriptsDir, "install-rust.sh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	group, _ := newTestShellGroup(t, func(o *Options) { o.ScriptsDir = scriptsDir })
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	got, err := group.StartToolchainInstall("rust")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "running" || got.JobID == "" {
+		t.Fatalf("result = %+v, want running with job id", got)
+	}
+	if _, err := group.StartToolchainInstall("rust"); !errors.Is(err, ErrInstallInProgress) {
+		t.Fatalf("second start err = %v, want ErrInstallInProgress", err)
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var status InstallJobStatus
+	for time.Now().Before(deadline) {
+		var ok bool
+		status, ok = group.InstallJobStatus(got.JobID)
+		if !ok {
+			t.Fatal("install job not found by id")
+		}
+		if !status.Running {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if status.Running {
+		t.Fatal("install job still running after deadline")
+	}
+	if status.ExitCode != 0 || !strings.Contains(status.Tail, "installed-ok") {
+		t.Fatalf("job status = %+v, want exit 0 with installer tail", status)
+	}
+	if _, ok := group.InstallJobStatus("no-such-job"); ok {
+		t.Error("unknown job id reported found")
 	}
 }

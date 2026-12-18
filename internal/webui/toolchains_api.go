@@ -1,0 +1,65 @@
+package webui
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/ThinTake/sandboxd/internal/tools/shell"
+)
+
+// Toolchain install endpoints backing the Settings tab's install buttons.
+// All three answer 503 when no shell tool group is wired in (the installer
+// is code execution by another name, so it shares the shell group's gate).
+
+type toolchainListResponse struct {
+	Toolchains []shell.ToolchainStatus `json:"toolchains"`
+	Installing bool                    `json:"installing"`
+}
+
+func (a *API) handleToolchainList(w http.ResponseWriter, _ *http.Request) {
+	if a.toolchains == nil {
+		writeError(w, http.StatusServiceUnavailable, "toolchain installs unavailable (shell tool group disabled)")
+		return
+	}
+	writeJSON(w, http.StatusOK, toolchainListResponse{
+		Toolchains: a.toolchains.ToolchainStatuses(),
+		Installing: a.toolchains.IsInstallingToolchain(),
+	})
+}
+
+func (a *API) handleToolchainInstall(w http.ResponseWriter, r *http.Request) {
+	if a.toolchains == nil {
+		writeError(w, http.StatusServiceUnavailable, "toolchain installs unavailable (shell tool group disabled)")
+		return
+	}
+	inst, err := a.toolchains.StartToolchainInstall(r.PathValue("name"))
+	if err != nil {
+		switch {
+		case errors.Is(err, shell.ErrToolchainUnknown):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, shell.ErrInstallInProgress):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	status := http.StatusAccepted
+	if inst.Status == "already_installed" {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, inst)
+}
+
+func (a *API) handleToolchainJob(w http.ResponseWriter, r *http.Request) {
+	if a.toolchains == nil {
+		writeError(w, http.StatusServiceUnavailable, "toolchain installs unavailable (shell tool group disabled)")
+		return
+	}
+	status, ok := a.toolchains.InstallJobStatus(r.PathValue("job_id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "unknown install job")
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}

@@ -3,15 +3,18 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/ThinTake/sandboxd/internal/agentenv"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // DefaultScriptsDir is where the Docker image installs the toolchain
@@ -28,15 +31,148 @@ const installMaxOutputBytes = 51200
 // script in ScriptsDir, the binary code_run/spawned shells will look
 // up afterwards, and how long an install may run before it is killed.
 type toolchainSpec struct {
-	script  string
-	binary  string
-	timeout time.Duration
+	script      string
+	binary      string
+	versionArgs []string
+	timeout     time.Duration
 }
 
 var toolchainInstallers = map[string]toolchainSpec{
-	"go":   {script: "install-go.sh", binary: "go", timeout: 10 * time.Minute},
-	"node": {script: "install-node.sh", binary: "node", timeout: 10 * time.Minute},
-	"rust": {script: "install-rust.sh", binary: "rustc", timeout: 15 * time.Minute},
+	"go":   {script: "install-go.sh", binary: "go", versionArgs: []string{"version"}, timeout: 10 * time.Minute},
+	"node": {script: "install-node.sh", binary: "node", versionArgs: []string{"--version"}, timeout: 10 * time.Minute},
+	"rust": {script: "install-rust.sh", binary: "rustc", versionArgs: []string{"--version"}, timeout: 15 * time.Minute},
+}
+
+// ToolchainStatus is one toolchain's installed state for the web UI.
+type ToolchainStatus struct {
+	Name      string `json:"name"`
+	Binary    string `json:"binary"`
+	Installed bool   `json:"installed"`
+	Path      string `json:"path,omitempty"`
+	Version   string `json:"version,omitempty"`
+}
+
+// ToolchainInstall describes a started (or already-present) install.
+type ToolchainInstall struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"` // running | already_installed
+	JobID      string `json:"job_id,omitempty"`
+	LogPath    string `json:"log_path,omitempty"`
+	BinaryPath string `json:"binary_path,omitempty"`
+}
+
+// InstallJobStatus is a point-in-time view of an install job's log tail.
+type InstallJobStatus struct {
+	Running  bool   `json:"running"`
+	ExitCode int    `json:"exit_code"`
+	TimedOut bool   `json:"timed_out"`
+	Tail     string `json:"tail"`
+}
+
+// ErrToolchainUnknown and ErrInstallInProgress let HTTP layers map async
+// install failures to 404/409 instead of parsing strings.
+var (
+	ErrToolchainUnknown  = errors.New("unknown toolchain")
+	ErrInstallInProgress = errors.New("another toolchain installation is already in progress")
+)
+
+// ToolchainNames returns the installable toolchain names, sorted.
+func (g *Group) ToolchainNames() []string {
+	names := make([]string, 0, len(toolchainInstallers))
+	for name := range toolchainInstallers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// ToolchainStatuses reports each toolchain's installed state, probing the
+// binary's version when present. Cheap enough to poll from the web UI.
+func (g *Group) ToolchainStatuses() []ToolchainStatus {
+	statuses := make([]ToolchainStatus, 0, len(toolchainInstallers))
+	for _, name := range g.ToolchainNames() {
+		spec := toolchainInstallers[name]
+		st := ToolchainStatus{Name: name, Binary: spec.binary}
+		if path, err := agentenv.Lookup(spec.binary, g.pathDirs()); err == nil {
+			st.Installed = true
+			st.Path = path
+			st.Version = toolchainVersion(path, spec.versionArgs)
+		}
+		statuses = append(statuses, st)
+	}
+	return statuses
+}
+
+func toolchainVersion(path string, args []string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, args...).Output()
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(strings.Split(string(out), "\n")[0])
+	return line
+}
+
+// IsInstallingToolchain reports whether an install (sync MCP or async web
+// UI) currently holds the install lock.
+func (g *Group) IsInstallingToolchain() bool {
+	if g == nil {
+		return false
+	}
+	if g.installMu.TryLock() {
+		g.installMu.Unlock()
+		return false
+	}
+	return true
+}
+
+// StartToolchainInstall starts an installer as a background job without
+// waiting for it (the web UI polls InstallJobStatus for progress). The
+// install lock is held until the job exits, so concurrent starts — from
+// the UI or the synchronous MCP tool — get ErrInstallInProgress.
+func (g *Group) StartToolchainInstall(name string) (ToolchainInstall, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	spec, ok := toolchainInstallers[name]
+	if !ok {
+		return ToolchainInstall{}, fmt.Errorf("%w %q (valid names: %s)", ErrToolchainUnknown, name, strings.Join(g.ToolchainNames(), ", "))
+	}
+	if path, err := agentenv.Lookup(spec.binary, g.pathDirs()); err == nil {
+		return ToolchainInstall{Name: name, Status: "already_installed", BinaryPath: path}, nil
+	}
+	if !g.installMu.TryLock() {
+		return ToolchainInstall{}, ErrInstallInProgress
+	}
+	scriptPath := filepath.Join(g.scriptsDir, spec.script)
+	if _, err := os.Stat(scriptPath); err != nil {
+		g.installMu.Unlock()
+		return ToolchainInstall{}, fmt.Errorf("installer script %q: %w", scriptPath, err)
+	}
+	job, err := g.jobs.Start(g.shellBin, "exec bash -- "+shellQuote(scriptPath), g.workspaceDir, spec.timeout)
+	if err != nil {
+		g.installMu.Unlock()
+		return ToolchainInstall{}, fmt.Errorf("start installer: %w", err)
+	}
+	go func() {
+		<-job.done
+		g.installMu.Unlock()
+	}()
+	return ToolchainInstall{Name: name, Status: "running", JobID: job.ID, LogPath: job.LogPath}, nil
+}
+
+// InstallJobStatus returns the current state and log tail of an install job.
+func (g *Group) InstallJobStatus(jobID string) (InstallJobStatus, bool) {
+	job, ok := g.jobs.Get(jobID)
+	if !ok {
+		return InstallJobStatus{}, false
+	}
+	running, exitCode, timedOut := job.Snapshot()
+	return InstallJobStatus{
+		Running:  running,
+		ExitCode: exitCode,
+		TimedOut: timedOut,
+		Tail:     installLogTail(job.LogPath),
+	}, true
 }
 
 type installToolchainArgs struct {

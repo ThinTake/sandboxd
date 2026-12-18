@@ -7,6 +7,7 @@
   import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
   import SaveIcon from '@lucide/svelte/icons/save';
   import { settings } from '#lib/state/settings.svelte.js';
+  import ToolchainSection from './ToolchainSection.svelte';
 
   let { active }: { active: boolean } = $props();
   let loadAttempted = false;
@@ -103,5 +104,7 @@
         </div>
       {/if}
     {/if}
+
+    <ToolchainSection {active} />
   </div>
 </div>

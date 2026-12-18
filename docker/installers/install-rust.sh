@@ -26,7 +26,9 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Download first, then run: a failed/partial download must not leave a
 # half-executed installer behind.
-curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs -o "$tmp/rustup-init.sh"
+echo "Downloading rustup installer..."
+curl -fL --progress-bar --proto '=https' --tlsv1.2 https://sh.rustup.rs -o "$tmp/rustup-init.sh"
+echo "Installing Rust (minimal profile) via rustup..."
 # --profile minimal: rustc + cargo + std only (no docs/rustfmt/clippy).
 # --no-modify-path: the image PATH already contains $CARGO_HOME/bin;
 #                   never edit shell profiles from a script like this.

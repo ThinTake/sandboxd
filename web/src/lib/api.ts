@@ -343,6 +343,53 @@ export function getProcesses(): Promise<ProcessList> {
   return request<ProcessList>('/api/v1/processes');
 }
 
+// --- Toolchain installs -----------------------------------------------------
+
+export interface ToolchainInfo {
+  name: string;
+  binary: string;
+  installed: boolean;
+  path?: string;
+  version?: string;
+}
+
+export interface ToolchainList {
+  toolchains: ToolchainInfo[];
+  installing: boolean;
+}
+
+export interface ToolchainInstall {
+  name: string;
+  status: 'running' | 'already_installed' | string;
+  job_id?: string;
+  log_path?: string;
+  binary_path?: string;
+}
+
+export interface InstallJobStatus {
+  running: boolean;
+  exit_code: number;
+  timed_out: boolean;
+  tail: string;
+}
+
+/** GET /api/v1/toolchains — installed state of Go/Node/Rust. */
+export function getToolchains(): Promise<ToolchainList> {
+  return request<ToolchainList>('/api/v1/toolchains');
+}
+
+/** POST /api/v1/toolchains/{name}/install — start an async install job. */
+export function installToolchain(name: string): Promise<ToolchainInstall> {
+  return request<ToolchainInstall>(`/api/v1/toolchains/${encodeURIComponent(name)}/install`, {
+    method: 'POST',
+  });
+}
+
+/** GET /api/v1/toolchains/jobs/{job_id} — install progress + log tail. */
+export function getInstallJob(jobId: string): Promise<InstallJobStatus> {
+  return request<InstallJobStatus>(`/api/v1/toolchains/jobs/${encodeURIComponent(jobId)}`);
+}
+
 // --- Shell PATH settings ----------------------------------------------------
 
 /**
