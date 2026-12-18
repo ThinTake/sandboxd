@@ -178,6 +178,21 @@ func (m *Manager) Start(shellBin, command, workdir string, timeout time.Duration
 	return job, nil
 }
 
+// RunningPIDs returns the PIDs of background jobs that are still running,
+// for process-source classification (MCP shell jobs and their descendants).
+func (m *Manager) RunningPIDs() map[int]bool {
+	pids := make(map[int]bool)
+	if m == nil {
+		return pids
+	}
+	for _, job := range m.snapshot() {
+		if running, _, _ := job.Snapshot(); running && job.PID > 0 {
+			pids[job.PID] = true
+		}
+	}
+	return pids
+}
+
 // Get returns a registered background job.
 func (m *Manager) Get(id string) (*Job, bool) {
 	m.mu.Lock()

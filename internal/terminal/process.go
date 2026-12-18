@@ -10,6 +10,8 @@ type process interface {
 	Signal() error
 	Wait() error
 	ExitCode() int
+	// PID returns the shell process id, or 0 if unavailable.
+	PID() int
 	// LiveCwd returns the shell process's current working directory, or
 	// "" when the platform cannot provide it (the caller then falls back
 	// to the directory the shell was started in).

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/ThinTake/sandboxd/internal/agentenv"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // GroupName is the name reported by the shell tool group.
@@ -105,6 +105,15 @@ func NewGroup(opts Options) *Group {
 
 // Name implements mcpserver.ToolGroup.
 func (g *Group) Name() string { return GroupName }
+
+// LiveJobPIDs returns the PIDs of running background shell jobs, for
+// process-source classification in the web UI.
+func (g *Group) LiveJobPIDs() map[int]bool {
+	if g == nil || g.jobs == nil {
+		return nil
+	}
+	return g.jobs.RunningPIDs()
+}
 
 // Shutdown implements mcpserver.ToolGroup. It terminates every background job
 // that is still running.

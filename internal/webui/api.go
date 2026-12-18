@@ -7,11 +7,11 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/coder/websocket"
 	"github.com/ThinTake/sandboxd/internal/activity"
 	"github.com/ThinTake/sandboxd/internal/agentenv"
 	"github.com/ThinTake/sandboxd/internal/terminal"
 	"github.com/ThinTake/sandboxd/internal/tools/files"
+	"github.com/coder/websocket"
 )
 
 // Options configures the web UI API.
@@ -38,6 +38,11 @@ type Options struct {
 	// GET/PUT /api/v1/settings/shell-path. It may be nil: the settings
 	// endpoints then answer 503 while every other route keeps working.
 	PathStore *agentenv.Store
+	// JobPIDs optionally returns the PIDs of running MCP background shell
+	// jobs, so GET /api/v1/processes can badge them (and their descendants)
+	// as "mcp-shell" instead of the generic daemon-descendant "mcp". It may
+	// be nil: classification by daemon ancestry still applies.
+	JobPIDs func() map[int]bool
 }
 
 // API owns the web UI HTTP handlers.
@@ -47,6 +52,7 @@ type API struct {
 	maxUploadBytes int64
 	activity       *activity.Store
 	pathStore      *agentenv.Store
+	jobPIDs        func() map[int]bool
 	acceptOptions  websocket.AcceptOptions
 }
 
@@ -64,6 +70,7 @@ func New(opts Options) (*API, error) {
 		maxUploadBytes: opts.MaxUploadBytes,
 		activity:       opts.Activity,
 		pathStore:      opts.PathStore,
+		jobPIDs:        opts.JobPIDs,
 		acceptOptions: websocket.AcceptOptions{
 			OriginPatterns:     opts.OriginPatterns,
 			InsecureSkipVerify: opts.InsecureSkipVerify,
@@ -100,6 +107,8 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 
 	mount("GET /api/v1/activity", a.handleActivityList)
 	mount("DELETE /api/v1/activity", a.handleActivityClear)
+
+	mount("GET /api/v1/processes", a.handleProcessList)
 
 	mount("GET /api/v1/settings/shell-path", a.handleShellPathGet)
 	mount("PUT /api/v1/settings/shell-path", a.handleShellPathPut)

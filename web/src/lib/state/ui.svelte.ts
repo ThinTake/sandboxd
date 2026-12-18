@@ -1,6 +1,6 @@
 import type { PaneAPI } from 'paneforge';
 
-export type SidebarTab = 'files' | 'monitor' | 'settings';
+export type SidebarTab = 'files' | 'monitor' | 'processes' | 'settings';
 
 export interface UiSnapshot {
   sidebarTab: SidebarTab;
@@ -88,7 +88,12 @@ export class UiState {
 
   restore(input: Partial<UiSnapshot> | undefined) {
     if (!input) return;
-    if (input.sidebarTab === 'files' || input.sidebarTab === 'monitor' || input.sidebarTab === 'settings') {
+    if (
+      input.sidebarTab === 'files' ||
+      input.sidebarTab === 'monitor' ||
+      input.sidebarTab === 'processes' ||
+      input.sidebarTab === 'settings'
+    ) {
       this.sidebarTab = input.sidebarTab;
     }
     if (typeof input.sidebarCollapsed === 'boolean') this.sidebarCollapsed = input.sidebarCollapsed;

@@ -306,12 +306,21 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 			MaxTabs:            cfg.Tools.WebUI.MaxTerminalTabs,
 			PathStore:          envStore,
 		})
+		// Let the process list badge MCP background shell jobs; groups are
+		// built elsewhere, so fish the shell group's PID provider out here.
+		var jobPIDs func() map[int]bool
+		for _, spec := range groups {
+			if provider, ok := spec.Group.(interface{ LiveJobPIDs() map[int]bool }); ok {
+				jobPIDs = provider.LiveJobPIDs
+			}
+		}
 		api, err := webui.New(webui.Options{
 			Terminals:      terminals,
 			PathGuard:      files.NewPathGuard(cfg.Server.WorkspaceDir, cfg.Tools.Files.AllowExternalPaths),
 			MaxUploadBytes: cfg.Tools.WebUI.MaxUploadBytes,
 			Activity:       activityStore,
 			PathStore:      envStore,
+			JobPIDs:        jobPIDs,
 		})
 		if err != nil {
 			_ = mcpServer.Shutdown(context.Background())

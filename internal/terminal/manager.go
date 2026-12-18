@@ -205,6 +205,31 @@ func (m *Manager) List() []Info {
 	return infos
 }
 
+// RunningPIDs returns the shell PIDs of sessions that are still running,
+// for process-source classification (web UI terminals and their descendants).
+func (m *Manager) RunningPIDs() map[int]bool {
+	m.mu.RLock()
+	sessions := make([]*Session, 0, len(m.sessions))
+	for _, session := range m.sessions {
+		sessions = append(sessions, session)
+	}
+	m.mu.RUnlock()
+
+	pids := make(map[int]bool)
+	for _, session := range sessions {
+		session.mu.Lock()
+		running := session.status == StatusRunning
+		session.mu.Unlock()
+		if !running || session.proc == nil {
+			continue
+		}
+		if pid := session.proc.PID(); pid > 0 {
+			pids[pid] = true
+		}
+	}
+	return pids
+}
+
 // Rename updates a session's display title.
 func (m *Manager) Rename(id, title string) (Info, error) {
 	title = strings.TrimSpace(title)

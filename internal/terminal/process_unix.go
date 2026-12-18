@@ -76,6 +76,13 @@ func (p *unixProcess) Wait() error {
 
 func (p *unixProcess) ExitCode() int { return p.exitCode }
 
+func (p *unixProcess) PID() int {
+	if p.cmd == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
+}
+
 // LiveCwd reads the shell's current directory from /proc (Linux). Other
 // Unixes have no /proc, so readlink fails and the caller falls back to the
 // start directory.

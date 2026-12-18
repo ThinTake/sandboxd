@@ -318,6 +318,31 @@ export function clearActivity(): Promise<{ cleared: boolean }> {
   return request<{ cleared: boolean }>('/api/v1/activity', { method: 'DELETE' });
 }
 
+// --- Processes --------------------------------------------------------------
+
+export interface ProcessInfo {
+  pid: number;
+  ppid: number;
+  uid: number;
+  state: string;
+  rss_kib: number;
+  uptime_secs: number;
+  command: string;
+  /** terminal | mcp-shell | mcp | sandboxd | system — see processes_api.go. */
+  source: string;
+}
+
+export interface ProcessList {
+  processes: ProcessInfo[];
+  /** False where the OS process table is unavailable (non-Linux dev hosts). */
+  supported: boolean;
+}
+
+/** GET /api/v1/processes — snapshot of the container's process table. */
+export function getProcesses(): Promise<ProcessList> {
+  return request<ProcessList>('/api/v1/processes');
+}
+
 // --- Shell PATH settings ----------------------------------------------------
 
 /**

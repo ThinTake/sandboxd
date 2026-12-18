@@ -117,6 +117,13 @@ func (p *windowsProcess) Wait() error {
 
 func (p *windowsProcess) ExitCode() int { return p.exitCode }
 
+func (p *windowsProcess) PID() int {
+	if p.cmd == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
+}
+
 // LiveCwd is unsupported on Windows (no /proc equivalent worth using);
 // the start directory is reported instead.
 func (p *windowsProcess) LiveCwd() string { return "" }
