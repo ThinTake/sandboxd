@@ -219,7 +219,8 @@
                 />
               {/if}
               {#if info.installed && !run?.running && !(versions[info.name] ?? '').trim()}
-                <Button size="xs" variant="outline" disabled title="Already installed — enter a version to reinstall a specific one">Installed</Button>
+                <!-- Installed state is shown by the version badge; no button
+                     until a pinned version is entered (then it becomes Reinstall). -->
               {:else if run?.running}
                 <Button size="xs" disabled>
                   <Spinner data-icon="inline-start" />
