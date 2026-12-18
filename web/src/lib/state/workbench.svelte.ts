@@ -174,8 +174,9 @@ class WorkbenchState {
       return {
         render: () => {
           const text = escapeAttr(label());
+          const cls = this.tabViews[viewId]?.temporary ? 'tab-close-btn is-preview' : 'tab-close-btn';
           return (
-            `<button type="button" class="tab-close-btn" title="${text}" aria-label="${text}">` +
+            `<button type="button" class="${cls}" title="${text}" aria-label="${text}">` +
             '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>' +
             '</button>'
           );
@@ -207,6 +208,9 @@ class WorkbenchState {
       : `Close ${doc.name}`;
     element.setAttribute('title', label);
     element.setAttribute('aria-label', label);
+    // Marks single-click preview tabs so CSS can italicize the tab title
+    // (horizon-layout gives tabs no per-view class hook).
+    element.classList.toggle('is-preview', !!this.tabViews[viewId]?.temporary);
   }
 
   #installView(viewId: string, doc: FileDocument) {

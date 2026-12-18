@@ -170,6 +170,13 @@
   letter-spacing: 0;
 }
 
+/* Single-click preview tabs (replaceable, not yet pinned) get an italic title,
+   like VS Code preview tabs. The marker class lives on our close button. */
+.editor-area .horizon-layout-tabgroup__tab:has(.tab-close-btn.is-preview)
+  .horizon-layout-tabgroup__tab-title {
+  font-style: italic;
+}
+
 .editor-area .horizon-layout-tabgroup__tab-controls {
   align-self: stretch;
 }

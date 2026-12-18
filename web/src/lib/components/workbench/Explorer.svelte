@@ -183,6 +183,19 @@
       return;
     }
     contextEntryPath = null;
+    // Right-clicking blank space targets the workspace root, not the last
+    // selected directory (blank-area New File/Folder/Paste go to the root).
+    if (!renaming && !creating) clearSelection();
+  }
+
+  // Single-click on blank tree space resets selection/active back to the
+  // workspace root (targetDir() then resolves to rootDir).
+  function onTreeClick(event: MouseEvent) {
+    const target = event.target as Element | null;
+    if (!target || target.closest('[data-path]')) return;
+    if (target.closest('button, input, textarea, a')) return;
+    if (renaming || creating) return;
+    clearSelection();
   }
 
   function targetDir(): string {
@@ -363,6 +376,7 @@
   function clearSelection() {
     selected.clear();
     anchor = null;
+    activePath = null;
   }
 
   // --- Inline create / rename ------------------------------------------------
@@ -1145,6 +1159,7 @@
           aria-label="Workspace files"
           tabindex="-1"
           onkeydown={onTreeKeydown}
+          onclick={onTreeClick}
           oncontextmenucapture={onTreeContextMenuCapture}
           ondragenter={onTreeDragEnter}
           ondragover={(event) => {
