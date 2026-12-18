@@ -117,20 +117,21 @@ func (s *Store) PersistPath() string {
 	return s.persistPath
 }
 
-// Environ returns base with its PATH entry replaced by EffectivePath over
-// the store's directories. With no extra directories the base slice is
-// returned unchanged. Nil-safe.
+// Environ returns base with daemon authentication secrets stripped and its
+// PATH entry replaced by EffectivePath over the store's directories. With no
+// extra directories and no secrets in base, base is returned unchanged. Nil-safe.
 func (s *Store) Environ(base []string) []string {
+	clean := SanitizeEnviron(base)
 	if s == nil {
-		return base
+		return clean
 	}
 	dirs := s.Dirs()
 	if len(dirs) == 0 {
-		return base
+		return clean
 	}
-	out := make([]string, 0, len(base)+1)
+	out := make([]string, 0, len(clean)+1)
 	replaced := false
-	for _, entry := range base {
+	for _, entry := range clean {
 		key, value, hasEq := strings.Cut(entry, "=")
 		if hasEq && strings.EqualFold(key, "PATH") {
 			if !replaced {
@@ -145,6 +146,38 @@ func (s *Store) Environ(base []string) []string {
 		out = append(out, "PATH="+EffectivePath(dirs, ""))
 	}
 	return out
+}
+
+// SanitizeEnviron removes daemon authentication secrets (such as API keys)
+// from base so spawned agent processes (shell, code_run, terminals) do not
+// inherit them in their environment.
+func SanitizeEnviron(base []string) []string {
+	hasSecret := false
+	for _, entry := range base {
+		if isSecretEnvEntry(entry) {
+			hasSecret = true
+			break
+		}
+	}
+	if !hasSecret {
+		return base
+	}
+	out := make([]string, 0, len(base))
+	for _, entry := range base {
+		if isSecretEnvEntry(entry) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func isSecretEnvEntry(entry string) bool {
+	key, _, hasEq := strings.Cut(entry, "=")
+	if !hasEq {
+		return false
+	}
+	return strings.EqualFold(key, "SANDBOX_API_KEY") || strings.EqualFold(key, "SANDBOX_AUTH_API_KEYS")
 }
 
 // EffectivePath joins dirs ahead of base (a PATH string), dropping empty

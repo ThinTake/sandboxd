@@ -56,4 +56,13 @@ func TestToolchainInstallRejectsBadVersionAndName(t *testing.T) {
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("unknown toolchain status = %d, want 404 (body %s)", unknown.Code, unknown.Body.String())
 	}
+
+	oversized := httptest.NewRecorder()
+	huge := `{"version":"` + strings.Repeat("1", maxToolchainInstallBodyBytes+100) + `"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/toolchains/go/install", strings.NewReader(huge))
+	req.SetPathValue("name", "go")
+	api.handleToolchainInstall(oversized, req)
+	if oversized.Code != http.StatusBadRequest {
+		t.Fatalf("oversized body status = %d, want 400 (body %s)", oversized.Code, oversized.Body.String())
+	}
 }

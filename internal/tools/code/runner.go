@@ -123,11 +123,8 @@ func (g *Group) pathDirs() []string {
 }
 
 // environ returns the snippet environment: the daemon's environment with
-// the extra PATH directories prepended, or nil (inherit) without a store.
+// daemon API key secrets stripped and extra PATH directories prepended.
 func (g *Group) environ() []string {
-	if g.pathStore == nil {
-		return nil
-	}
 	return g.pathStore.Environ(os.Environ())
 }
 

@@ -21,7 +21,7 @@ func TestDefault(t *testing.T) {
 	if cfg.Server.Listen != ":8080" || cfg.Server.WorkspaceDir != "/workspace" || cfg.Server.LogDir != "/tmp/sandboxd-logs" {
 		t.Errorf("unexpected server defaults: %+v", cfg.Server)
 	}
-	if cfg.Auth.Mode != AuthModeBearer || len(cfg.Auth.APIKeys) != 0 {
+	if cfg.Auth.Mode != AuthModeBearer || len(cfg.Auth.APIKeys) != 0 || cfg.Auth.SecureCookies || cfg.Auth.AllowQueryKey {
 		t.Errorf("unexpected auth defaults: %+v", cfg.Auth)
 	}
 	if !cfg.Tools.Files.Enabled || !cfg.Tools.Files.AllowExternalPaths {
@@ -93,6 +93,19 @@ func TestLoadWithEnvOverrides(t *testing.T) {
 			check: func(t *testing.T, cfg *Config) {
 				if !reflect.DeepEqual(cfg.Auth.APIKeys, []string{"alias-key"}) {
 					t.Errorf("api keys = %q", cfg.Auth.APIKeys)
+				}
+			},
+		},
+		{
+			name: "auth flags",
+			env: map[string]string{
+				EnvAPIKey:            "test-key",
+				EnvAuthSecureCookies: "true",
+				EnvAuthAllowQueryKey: "true",
+			},
+			check: func(t *testing.T, cfg *Config) {
+				if !cfg.Auth.SecureCookies || !cfg.Auth.AllowQueryKey {
+					t.Errorf("auth flags not applied: %+v", cfg.Auth)
 				}
 			},
 		},
@@ -267,6 +280,11 @@ func TestLoadErrors(t *testing.T) {
 			name:    "bearer with blank key",
 			env:     map[string]string{EnvAPIKey: " , "},
 			wantErr: "no API keys",
+		},
+		{
+			name:    "bearer with example placeholder",
+			env:     map[string]string{EnvAPIKey: "replace-with-a-long-random-secret"},
+			wantErr: "placeholder",
 		},
 		{
 			name:    "invalid auth mode",

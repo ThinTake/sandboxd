@@ -122,6 +122,25 @@ func TestStoreEnviron(t *testing.T) {
 	}
 }
 
+func TestSanitizeEnvironStripsAPIKeys(t *testing.T) {
+	base := []string{
+		"HOME=/home/agent",
+		"SANDBOX_API_KEY=secret-1",
+		"sandbox_api_key=secret-lower",
+		"SANDBOX_AUTH_API_KEYS=secret-2",
+		"PATH=/usr/bin",
+	}
+	want := []string{"HOME=/home/agent", "PATH=/usr/bin"}
+
+	if got := SanitizeEnviron(base); !reflect.DeepEqual(got, want) {
+		t.Errorf("SanitizeEnviron() = %v, want %v", got, want)
+	}
+	var nilStore *Store
+	if got := nilStore.Environ(base); !reflect.DeepEqual(got, want) {
+		t.Errorf("nilStore.Environ() = %v, want %v", got, want)
+	}
+}
+
 func TestStoreSetPersistsAndReloads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "agent-path.json")
 	dirA := filepath.Join(t.TempDir(), "a")

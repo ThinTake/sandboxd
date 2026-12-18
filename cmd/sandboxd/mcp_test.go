@@ -165,7 +165,22 @@ func TestMCPRouteRequiresBearer(t *testing.T) {
 }
 
 func TestMCPQueryKeyAuth(t *testing.T) {
-	handler, mcpServer, err := newRouterWithGroups(testConfig(), []mcpserver.GroupSpec{}, nil)
+	// Default config disables query-string API keys on /mcp.
+	defaultHandler, defaultMCP, err := newRouterWithGroups(testConfig(), []mcpserver.GroupSpec{}, nil)
+	if err != nil {
+		t.Fatalf("newRouterWithGroups() error = %v", err)
+	}
+	t.Cleanup(func() { _ = defaultMCP.Shutdown(context.Background()) })
+	defaultServer := httptest.NewServer(defaultHandler)
+	t.Cleanup(defaultServer.Close)
+	if got := postMCPInitialize(t, defaultServer.URL+mcpserver.Endpoint+"?api_key="+testAPIKey, ""); got != http.StatusUnauthorized {
+		t.Fatalf("POST %s?api_key=<valid> with AllowQueryKey=false status = %d, want 401", mcpserver.Endpoint, got)
+	}
+
+	// Opt-in AllowQueryKey=true enables ?api_key= on /mcp.
+	cfg := testConfig()
+	cfg.Auth.AllowQueryKey = true
+	handler, mcpServer, err := newRouterWithGroups(cfg, []mcpserver.GroupSpec{}, nil)
 	if err != nil {
 		t.Fatalf("newRouterWithGroups() error = %v", err)
 	}
@@ -200,6 +215,69 @@ func TestMCPQueryKeyAuth(t *testing.T) {
 				t.Fatalf("POST %s status = %d, want %d", mcpserver.Endpoint+tt.query, got, tt.wantStatus)
 			}
 		})
+	}
+}
+
+func TestMCPRejectsSessionCookieAndCrossOrigin(t *testing.T) {
+	handler, mcpServer, err := newRouterWithGroups(testConfig(), []mcpserver.GroupSpec{}, nil)
+	if err != nil {
+		t.Fatalf("newRouterWithGroups() error = %v", err)
+	}
+	t.Cleanup(func() { _ = mcpServer.Shutdown(context.Background()) })
+
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+
+	// Mint a browser session cookie via /api/v1/auth/login.
+	loginReq, err := http.NewRequest(http.MethodPost, httpServer.URL+"/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testAPIKey+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginResp, err := http.DefaultClient.Do(loginReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusOK || len(loginResp.Cookies()) != 1 {
+		t.Fatalf("login failed: %d cookies=%v", loginResp.StatusCode, loginResp.Cookies())
+	}
+	cookie := loginResp.Cookies()[0]
+
+	// Browser session cookie must not authenticate /mcp.
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`
+	req, err := http.NewRequest(http.MethodPost, httpServer.URL+mcpserver.Endpoint, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.AddCookie(cookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("POST /mcp with session cookie status = %d, want 401", resp.StatusCode)
+	}
+
+	// Cross-origin POST /mcp must be rejected with 403.
+	csrfReq, err := http.NewRequest(http.MethodPost, httpServer.URL+mcpserver.Endpoint, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrfReq.Header.Set("Content-Type", "application/json")
+	csrfReq.Header.Set("Accept", "application/json, text/event-stream")
+	csrfReq.Header.Set("Authorization", "Bearer "+testAPIKey)
+	csrfReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	csrfReq.Header.Set("Origin", "https://evil.example")
+	csrfResp, err := http.DefaultClient.Do(csrfReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrfResp.Body.Close()
+	if csrfResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin POST /mcp status = %d, want 403", csrfResp.StatusCode)
 	}
 }
 

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -448,5 +449,164 @@ func TestWithSecureCookies(t *testing.T) {
 	cookies := rec.Result().Cookies()
 	if len(cookies) != 1 || !cookies[0].Secure {
 		t.Fatalf("cookies = %v, want one Secure cookie", cookies)
+	}
+}
+
+func TestSessionRevocationOnLogout(t *testing.T) {
+	a := newTestAuthenticator(t)
+
+	login := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	req.Header.Set("Authorization", "Bearer "+testKeyAlpha)
+	a.LoginHandler().ServeHTTP(login, req)
+	cookies := login.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("login cookies = %v, want 1", cookies)
+	}
+	stolen := cookies[0]
+
+	// Valid before logout.
+	checkReq := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	checkReq.AddCookie(stolen)
+	if err := a.Authenticate(checkReq); err != nil {
+		t.Fatalf("Authenticate before logout = %v, want nil", err)
+	}
+
+	// Logout revokes the session server-side.
+	logout := httptest.NewRecorder()
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	logoutReq.AddCookie(stolen)
+	a.LogoutHandler().ServeHTTP(logout, logoutReq)
+	if logout.Code != http.StatusOK {
+		t.Fatalf("logout status = %d, want 200", logout.Code)
+	}
+
+	if err := a.Authenticate(checkReq); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("Authenticate after logout = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestInvalidBearerNotRescuedBySessionCookie(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	a := newTestAuthenticator(t, WithClock(func() time.Time { return now }))
+	session := a.issueSession(now)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/status", nil)
+	req.Header.Set("Authorization", "Bearer wrong-key")
+	req.AddCookie(&http.Cookie{Name: DefaultCookieName, Value: session})
+
+	if err := a.Authenticate(req); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("Authenticate() = %v, want ErrUnauthorized", err)
+	}
+	rec := httptest.NewRecorder()
+	a.StatusHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("StatusHandler() = %d, want 401", rec.Code)
+	}
+}
+
+func TestRequireAPIKeyRejectsSessionCookie(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	a := newTestAuthenticator(t, WithClock(func() time.Time { return now }))
+	session := a.issueSession(now)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	h := RequireAPIKey(a, next)
+
+	cookieReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	cookieReq.AddCookie(&http.Cookie{Name: DefaultCookieName, Value: session})
+	cookieRec := httptest.NewRecorder()
+	h.ServeHTTP(cookieRec, cookieReq)
+	if cookieRec.Code != http.StatusUnauthorized {
+		t.Fatalf("RequireAPIKey with session cookie = %d, want 401", cookieRec.Code)
+	}
+
+	bearerReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	bearerReq.Header.Set("Authorization", "Bearer "+testKeyAlpha)
+	bearerRec := httptest.NewRecorder()
+	h.ServeHTTP(bearerRec, bearerReq)
+	if bearerRec.Code != http.StatusOK {
+		t.Fatalf("RequireAPIKey with bearer = %d, want 200", bearerRec.Code)
+	}
+}
+
+func TestSecureCookieAutoDetection(t *testing.T) {
+	a := newTestAuthenticator(t)
+
+	for _, tc := range []struct {
+		name string
+		prep func(*http.Request)
+	}{
+		{
+			name: "direct TLS",
+			prep: func(r *http.Request) { r.TLS = &tls.ConnectionState{} },
+		},
+		{
+			name: "X-Forwarded-Proto https",
+			prep: func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+			req.Header.Set("Authorization", "Bearer "+testKeyAlpha)
+			tc.prep(req)
+			rec := httptest.NewRecorder()
+			a.LoginHandler().ServeHTTP(rec, req)
+			cookies := rec.Result().Cookies()
+			if len(cookies) != 1 || !cookies[0].Secure {
+				t.Fatalf("cookies = %v, want one Secure cookie", cookies)
+			}
+		})
+	}
+}
+
+func TestAuthRateLimiting(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	a := newTestAuthenticator(t,
+		WithClock(func() time.Time { return now }),
+		WithRateLimit(3, time.Minute),
+	)
+
+	for i := range 3 {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"wrong"}`))
+		req.RemoteAddr = "10.0.0.5:12345"
+		rec := httptest.NewRecorder()
+		a.LoginHandler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, want 401", i+1, rec.Code)
+		}
+	}
+
+	// 4th attempt is throttled even with a valid key.
+	blockedReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testKeyAlpha+`"}`))
+	blockedReq.RemoteAddr = "10.0.0.5:12345"
+	blockedRec := httptest.NewRecorder()
+	a.LoginHandler().ServeHTTP(blockedRec, blockedReq)
+	if blockedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked status = %d, want 429", blockedRec.Code)
+	}
+	if blockedRec.Header().Get("Retry-After") == "" {
+		t.Error("missing Retry-After header on 429")
+	}
+
+	// Different IP is unaffected.
+	otherReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testKeyAlpha+`"}`))
+	otherReq.RemoteAddr = "10.0.0.6:12345"
+	otherRec := httptest.NewRecorder()
+	a.LoginHandler().ServeHTTP(otherRec, otherReq)
+	if otherRec.Code != http.StatusOK {
+		t.Fatalf("other IP status = %d, want 200", otherRec.Code)
+	}
+
+	// After the window expires, the original IP can authenticate again.
+	now = now.Add(61 * time.Second)
+	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testKeyAlpha+`"}`))
+	okReq.RemoteAddr = "10.0.0.5:12345"
+	okRec := httptest.NewRecorder()
+	a.LoginHandler().ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("post-window status = %d, want 200", okRec.Code)
 	}
 }

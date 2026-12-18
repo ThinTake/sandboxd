@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,7 +30,10 @@ import (
 	"github.com/ThinTake/sandboxd/internal/webui"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout  = 10 * time.Second
+	minAPIKeyWarning = 16
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -42,6 +47,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	warnStartupSecurity(cfg)
+	// Remove API keys from the process environment map once loaded so child
+	// processes (and anything inspecting os.Environ) do not inherit them.
+	_ = os.Unsetenv(config.EnvAPIKey)
+	_ = os.Unsetenv(config.EnvAuthAPIKeys)
 
 	envStore, err := newAgentEnvStore(cfg)
 	if err != nil {
@@ -255,17 +265,21 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
+	csrf := http.NewCrossOriginProtection()
 
 	var authenticator auth.Authenticator
 	switch cfg.Auth.Mode {
 	case config.AuthModeBearer:
-		bearer, err := auth.NewBearerAuthenticator(cfg.Auth.APIKeys)
+		bearer, err := auth.NewBearerAuthenticator(
+			cfg.Auth.APIKeys,
+			auth.WithSecureCookies(cfg.Auth.SecureCookies),
+		)
 		if err != nil {
 			return nil, fmt.Errorf("configure bearer auth: %w", err)
 		}
 		authenticator = bearer
-		mux.Handle("POST /api/v1/auth/login", bearer.LoginHandler())
-		mux.Handle("POST /api/v1/auth/logout", auth.RequireAuth(bearer, bearer.LogoutHandler()))
+		mux.Handle("POST /api/v1/auth/login", csrf.Handler(bearer.LoginHandler()))
+		mux.Handle("POST /api/v1/auth/logout", csrf.Handler(auth.RequireAuth(bearer, bearer.LogoutHandler())))
 		mux.Handle("GET /api/v1/auth/status", bearer.StatusHandler())
 	case config.AuthModeNone:
 		slog.Warn("authentication disabled (auth.mode=none); development use only")
@@ -273,9 +287,9 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 		mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "method": "none"})
 		})
-		mux.Handle("POST /api/v1/auth/logout", auth.RequireAuth(authenticator, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mux.Handle("POST /api/v1/auth/logout", csrf.Handler(auth.RequireAuth(authenticator, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
-		})))
+		}))))
 	default:
 		return nil, fmt.Errorf("unsupported auth.mode %q", cfg.Auth.Mode)
 	}
@@ -284,14 +298,20 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 	if err != nil {
 		return nil, err
 	}
-	// /mcp additionally accepts the API key as ?api_key= for MCP clients that
-	// cannot set an Authorization header; every other route keeps RequireAuth.
+	// /mcp requires a Bearer API key (never browser session cookies) and only
+	// accepts ?api_key= when explicitly opted in via auth.allow_query_key.
 	// The activity middleware sits INSIDE the auth wrapper so unauthenticated
 	// requests never create activity events; the same store backs the web UI
 	// Monitor API (and recording continues harmlessly in memory when the web
 	// UI is disabled).
 	activityStore := activity.NewStore()
-	mux.Handle(mcpserver.Endpoint, auth.RequireAuthWithQueryKey(authenticator, activity.Middleware(activityStore, mcpServer.Handler()), "api_key"))
+	var mcpHandler http.Handler = activity.Middleware(activityStore, mcpServer.Handler())
+	if cfg.Auth.AllowQueryKey {
+		mcpHandler = auth.RequireAPIKeyWithQueryKey(authenticator, mcpHandler, "api_key")
+	} else {
+		mcpHandler = auth.RequireAPIKey(authenticator, mcpHandler)
+	}
+	mux.Handle(mcpserver.Endpoint, mcpHandler)
 
 	state := &routerState{handler: mux, mcp: mcpServer, activity: activityStore, envPath: envStore}
 
@@ -333,7 +353,7 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 			return nil, err
 		}
 		api.Register(mux, func(next http.Handler) http.Handler {
-			return auth.RequireAuth(authenticator, next)
+			return csrf.Handler(auth.RequireAuth(authenticator, next))
 		})
 		// Phase 5: serve the embedded Svelte bundle under /ui/ (and redirect
 		// / -> /ui/). Static assets are intentionally unauthenticated; the
@@ -344,6 +364,28 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 	}
 
 	return state, nil
+}
+
+func warnStartupSecurity(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	if cfg.Auth.Mode == config.AuthModeNone && !isLoopbackListen(cfg.Server.Listen) {
+		slog.Warn("auth.mode=none on a non-loopback listener exposes unauthenticated shell/file access", "listen", cfg.Server.Listen)
+	}
+	for i, key := range cfg.Auth.APIKeys {
+		if len(key) < minAPIKeyWarning || key == "dev-change-me" {
+			slog.Warn("configured API key is short or a known dev default; use a long random secret", "index", i)
+		}
+	}
+}
+
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	return host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost")
 }
 
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {

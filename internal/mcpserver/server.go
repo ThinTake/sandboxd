@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -15,6 +16,8 @@ const (
 	ImplementationVersion = "0.1.0"
 	// Endpoint is the HTTP path serving the Streamable HTTP transport.
 	Endpoint = "/mcp"
+
+	defaultSessionTimeout = 30 * time.Minute
 )
 
 // Server owns the go-sdk MCP server and the registry that populated it.
@@ -48,12 +51,16 @@ func New(groups []GroupSpec) (*Server, error) {
 	return &Server{sdk: sdk, registry: registry}, nil
 }
 
-// Handler returns the Streamable HTTP handler for this server. Callers are
-// responsible for wrapping it in authentication before mounting it.
+// Handler returns the Streamable HTTP handler for this server, wrapped with
+// cross-origin protection and idle session expiration. Callers are responsible
+// for wrapping it in authentication before mounting it.
 func (s *Server) Handler() http.Handler {
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s.sdk
-	}, nil)
+	}, &mcp.StreamableHTTPOptions{
+		SessionTimeout: defaultSessionTimeout,
+	})
+	return http.NewCrossOriginProtection().Handler(h)
 }
 
 // MCP exposes the underlying go-sdk server, primarily for tests and for later

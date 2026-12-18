@@ -212,3 +212,34 @@ func TestNewRouterErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestCrossOriginProtectionOnWebAPI(t *testing.T) {
+	cfg := testConfig()
+	cfg.Server.WorkspaceDir = t.TempDir()
+	handler, err := newRouter(cfg)
+	if err != nil {
+		t.Fatalf("newRouter() error = %v", err)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		secFetchSite string
+		origin       string
+		wantStatus   int
+	}{
+		{name: "cross-site blocked", secFetchSite: "cross-site", origin: "https://evil.example", wantStatus: http.StatusForbidden},
+		{name: "same-site subdomain blocked", secFetchSite: "same-site", origin: "https://evil.trycloudflare.com", wantStatus: http.StatusForbidden},
+		{name: "same-origin allowed", secFetchSite: "same-origin", origin: "http://example.com", wantStatus: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testAPIKey+`"}`))
+			req.Header.Set("Sec-Fetch-Site", tc.secFetchSite)
+			req.Header.Set("Origin", tc.origin)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
+	}
+}

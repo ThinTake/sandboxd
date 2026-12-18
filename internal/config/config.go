@@ -30,9 +30,11 @@ const (
 	EnvServerWorkspaceDir = "SANDBOX_SERVER_WORKSPACE_DIR"
 	EnvServerLogDir       = "SANDBOX_SERVER_LOG_DIR"
 
-	EnvAuthMode    = "SANDBOX_AUTH_MODE"
-	EnvAPIKey      = "SANDBOX_API_KEY"       // comma-separated list
-	EnvAuthAPIKeys = "SANDBOX_AUTH_API_KEYS" // alias for EnvAPIKey
+	EnvAuthMode          = "SANDBOX_AUTH_MODE"
+	EnvAPIKey            = "SANDBOX_API_KEY"       // comma-separated list
+	EnvAuthAPIKeys       = "SANDBOX_AUTH_API_KEYS" // alias for EnvAPIKey
+	EnvAuthSecureCookies = "SANDBOX_AUTH_SECURE_COOKIES"
+	EnvAuthAllowQueryKey = "SANDBOX_AUTH_ALLOW_QUERY_KEY"
 
 	EnvToolsFilesEnabled            = "SANDBOX_TOOLS_FILES_ENABLED"
 	EnvToolsFilesAllowExternalPaths = "SANDBOX_TOOLS_FILES_ALLOW_EXTERNAL_PATHS"
@@ -69,8 +71,10 @@ type ServerConfig struct {
 
 // AuthConfig selects the authentication mode and its credentials.
 type AuthConfig struct {
-	Mode    string   `yaml:"mode"`
-	APIKeys []string `yaml:"api_keys"`
+	Mode          string   `yaml:"mode"`
+	APIKeys       []string `yaml:"api_keys"`
+	SecureCookies bool     `yaml:"secure_cookies"`
+	AllowQueryKey bool     `yaml:"allow_query_key"`
 }
 
 // ToolsConfig toggles and tunes the MCP tool groups and the embedded web UI.
@@ -203,8 +207,12 @@ func (c *Config) Validate() error {
 			return errors.New(`config: auth.mode is "bearer" but no API keys are configured (set auth.api_keys or SANDBOX_API_KEY)`)
 		}
 		for i, key := range c.Auth.APIKeys {
-			if strings.TrimSpace(key) == "" {
+			trimmed := strings.TrimSpace(key)
+			if trimmed == "" {
 				return fmt.Errorf("config: auth.api_keys[%d] is empty", i)
+			}
+			if trimmed == "replace-with-a-long-random-secret" {
+				return fmt.Errorf("config: auth.api_keys[%d] uses the example placeholder; set a real random secret", i)
 			}
 		}
 	case AuthModeNone:
@@ -261,6 +269,16 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 	if v, ok := lookup(EnvAPIKey); ok {
 		// SANDBOX_API_KEY is the documented name and wins over the alias.
 		c.Auth.APIKeys = splitList(v)
+	}
+	if v, ok := lookup(EnvAuthSecureCookies); ok {
+		if err := setBool(&c.Auth.SecureCookies, EnvAuthSecureCookies, v); err != nil {
+			return err
+		}
+	}
+	if v, ok := lookup(EnvAuthAllowQueryKey); ok {
+		if err := setBool(&c.Auth.AllowQueryKey, EnvAuthAllowQueryKey, v); err != nil {
+			return err
+		}
 	}
 
 	if v, ok := lookup(EnvToolsFilesEnabled); ok {

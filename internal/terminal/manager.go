@@ -341,11 +341,8 @@ type Session struct {
 }
 
 // environ returns the environment for a new terminal shell: the daemon's
-// environment with any extra PATH directories prepended.
+// environment with API key secrets stripped and extra PATH directories prepended.
 func (m *Manager) environ() []string {
-	if m.pathStore == nil {
-		return os.Environ()
-	}
 	return m.pathStore.Environ(os.Environ())
 }
 

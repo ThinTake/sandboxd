@@ -29,6 +29,8 @@ func (a *API) handleToolchainList(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+const maxToolchainInstallBodyBytes = 1 << 20 // 1 MiB
+
 func (a *API) handleToolchainInstall(w http.ResponseWriter, r *http.Request) {
 	if a.toolchains == nil {
 		writeError(w, http.StatusServiceUnavailable, "toolchain installs unavailable (shell tool group disabled)")
@@ -39,7 +41,7 @@ func (a *API) handleToolchainInstall(w http.ResponseWriter, r *http.Request) {
 		Version string `json:"version"`
 	}
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil && !errors.Is(err, io.EOF) {
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxToolchainInstallBodyBytes)).Decode(&reqBody); err != nil && !errors.Is(err, io.EOF) {
 			writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 			return
 		}

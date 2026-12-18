@@ -6,6 +6,8 @@ server:
 auth:
   mode: "bearer"                   # "bearer" | "none" (dev only)
   api_keys: []                     # Also populated via SANDBOX_API_KEY (comma-separated)
+  secure_cookies: false            # SANDBOX_AUTH_SECURE_COOKIES (auto-enabled on HTTPS / X-Forwarded-Proto: https)
+  allow_query_key: false           # SANDBOX_AUTH_ALLOW_QUERY_KEY; opt-in ?api_key= on /mcp for headerless clients
 
 tools:
   files:

@@ -98,12 +98,9 @@ func NewManager(logDir string, pathStore *agentenv.Store) *Manager {
 	}
 }
 
-// environ returns the environment for a spawned shell, or nil (inherit)
-// when no path store is configured.
+// environ returns the environment for a spawned shell, stripping daemon API
+// key variables and prepending any configured extra PATH directories.
 func (m *Manager) environ() []string {
-	if m.pathStore == nil {
-		return nil
-	}
 	return m.pathStore.Environ(os.Environ())
 }
 
@@ -141,10 +138,7 @@ func (m *Manager) StartWithEnv(shellBin, command, workdir string, timeout time.D
 	cmd.Dir = workdir
 	cmd.Env = m.environ()
 	if len(extraEnv) > 0 {
-		if cmd.Env == nil {
-			cmd.Env = os.Environ()
-		}
-		cmd.Env = append(cmd.Env, extraEnv...)
+		cmd.Env = append(append([]string(nil), cmd.Env...), extraEnv...)
 	}
 	configureProcessGroup(cmd)
 	// Both streams share the same *os.File, so os/exec does not need to copy
