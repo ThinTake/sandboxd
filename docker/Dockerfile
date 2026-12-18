@@ -17,7 +17,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-# Overlay the frontend bundle built in stage 1. The host's committed
+# Overlay the frontend bundle built in stage 1. The host's generated
 # internal/webui/dist is excluded via .dockerignore, so a stale host bundle
 # can never leak into the image; only this fresh build is embedded.
 COPY --from=web-builder /internal/webui/dist ./internal/webui/dist
@@ -74,16 +74,30 @@ RUN chmod 0755 /usr/local/lib/sandboxd/installers/install-go.sh \
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uvx /usr/local/bin/uvx
 
+# Build-time password for the agent user. Compose passes SANDBOX_AGENT_PASSWORD
+# here (or use --build-arg AGENT_PASSWORD=... with plain docker build). When
+# empty the account stays locked, so the restricted sudo commands below cannot
+# be used until the image is rebuilt with a password.
+ARG AGENT_PASSWORD=""
+
 # Non-root user owning the workspace and its home directory.
 RUN groupadd --gid 1000 agent \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/agent --shell /bin/bash agent \
     && install -d -o agent -g agent -m 0755 /workspace \
     && chown -R agent:agent /home/agent /workspace
 
-# Passwordless sudo for apt-get/dpkg only, so the agent can install OS
-# packages through the shell tool without unrestricted root.
+# Set the agent password, or keep the account locked when no password was
+# supplied. Sudo authenticates against this password.
+RUN if [ -n "$AGENT_PASSWORD" ]; then \
+        printf 'agent:%s\n' "$AGENT_PASSWORD" | chpasswd; \
+    else \
+        passwd -l agent; \
+    fi
+
+# Password-protected sudo for apt-get/apt/dpkg only (no NOPASSWD, no cached
+# credentials). Sudoers syntax is validated at build time.
 COPY docker/sudoers-agent /etc/sudoers.d/agent
-RUN chmod 0440 /etc/sudoers.d/agent
+RUN chmod 0440 /etc/sudoers.d/agent && /usr/sbin/visudo -cf /etc/sudoers.d/agent
 
 # Daemon binary owned by root:root 0755 so the agent user cannot overwrite
 # or tamper with it.

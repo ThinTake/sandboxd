@@ -26,8 +26,12 @@ Human browser         ──cookie──▶ /ui/ + REST/WS API ─┼─▶ sand
 Prerequisite: Docker (Desktop on Windows/macOS, engine on Linux).
 
 ```bash
-# 1. Build the image (multi-stage: Node builds the UI, Go builds the binary)
-docker build -f docker/Dockerfile -t sandboxd:latest .
+# 1. Build the image (multi-stage: Node builds the UI, Go builds the binary).
+#    AGENT_PASSWORD enables password-protected sudo for apt; omit it to leave
+#    the agent account locked (sudo disabled).
+docker build -f docker/Dockerfile \
+  --build-arg AGENT_PASSWORD='replace-with-a-sudo-password' \
+  -t sandboxd:latest .
 
 # 2. Run it (loopback-only port publish; workspace persisted in a named volume).
 #    Pick a real secret for SANDBOX_API_KEY — anyone with the key controls the sandbox.
@@ -59,6 +63,14 @@ the shell). The Cloudflare Tunnel service is opt-in so a plain
 `docker compose up` stays loopback-only:
 `docker compose --profile tunnel up --build -d` (with
 `CLOUDFLARE_TUNNEL_TOKEN` set in `.env`).
+
+Sudo for OS package installs is password-protected. To enable it, set
+`SANDBOX_AGENT_PASSWORD` in `.env` (Compose passes it to the image build as
+`AGENT_PASSWORD`), or pass `--build-arg AGENT_PASSWORD='…'` to `docker build`.
+Without it the `agent` account stays locked and `sudo` cannot authenticate.
+`make docker-build` passes `SANDBOX_AGENT_PASSWORD` as the same build arg when
+set in the environment. The password is baked at build time, so changing it
+requires rebuilding the image.
 
 Then:
 
@@ -422,7 +434,8 @@ Go, Node, and Rust are installed on demand (see below) into those same
 directories, which are already on `PATH`. Through the `shell` tool / terminal:
 
 ```bash
-# OS packages — passwordless sudo is limited to apt-get/apt/dpkg only
+# OS packages — sudo is limited to apt-get/apt/dpkg and prompts for the agent
+# user's password (SANDBOX_AGENT_PASSWORD at image build time).
 sudo apt-get update && sudo apt-get install -y nano
 # (`sudo apt install nano` works too; plain `apt install` without sudo fails
 # with a dpkg lock permission error by design — the daemon runs as `agent`.)
@@ -438,12 +451,19 @@ npm install -g <package>
 go install <package>@latest
 ```
 
-`sudo` anything else deliberately fails (`sudo: a password is required`).
-Apt options are intentionally unrestrictive (package installation needs
-them) — that makes passwordless `sudo apt-get …` effectively root-equivalent
-*inside* the container, by design for this disposable sandbox. The host
-boundary is the container itself (loopback-only port, named volumes, no
-host mounts, no Docker socket); see Security notes.
+Sudo is restricted to the `apt-get`/`apt`/`dpkg` binaries and requires the
+agent password; password caching is disabled, so every sudo call prompts.
+If no password was set at build time (`SANDBOX_AGENT_PASSWORD` /
+`AGENT_PASSWORD`), the account stays locked and even the apt allowlist cannot
+be used. `sudo` for anything else, or with a wrong/missing password, fails.
+The password is a build-time secret stored as a salted hash in `/etc/shadow`
+inside the image; rotate it by rebuilding with a new value. Anyone who knows
+the password and can run apt options can effectively become root *inside* the
+container; the host boundary remains the container itself (loopback-only
+port, named volumes, no host mounts, no Docker socket); see Security notes.
+Non-interactive agent shell commands cannot answer the sudo prompt — OS
+package installs through sudo are meant for a human at an interactive
+terminal (or a command that explicitly supplies the password).
 
 ### Language toolchains on demand
 
@@ -500,13 +520,17 @@ git host, and use `git@github.com:owner/repo.git` remotes.
 - Container hardening: the daemon runs as `agent` (UID 1000); the binary at
   `/usr/local/bin/sandboxd` is root-owned (0755) so the agent can't overwrite
   it with plain writes; sudo is restricted to the `apt-get`/`apt`/`dpkg`
-  binaries so the agent can install OS packages. Be aware that apt options
-  make that effectively passwordless root *inside* the container — intended
-  for this temporary sandbox, whose host boundary is the container itself:
-  loopback-only port publish, named volumes (no host bind mounts by
-  default), no Docker socket, and a `pids_limit` in Compose. `cap_drop:
-  [ALL]` / `no-new-privileges` are deliberately not used — they break the
-  setuid sudo that apt installs need (verified). For stronger host
+  binaries and requires the agent password set at build time
+  (`SANDBOX_AGENT_PASSWORD` for Compose, or `--build-arg AGENT_PASSWORD=…`).
+  No password is baked in by default: without one the `agent` account is
+  locked and sudo cannot authenticate. Sudo timestamp caching is disabled
+  (`timestamp_timeout=0`), so each call asks again. Anyone who knows the
+  password can still use apt options to become root *inside* the container —
+  the host boundary is the container itself: loopback-only port publish,
+  named volumes (no host bind mounts by default), no Docker socket, and a
+  `pids_limit` in Compose. `cap_drop: [ALL]` / `no-new-privileges` are
+  deliberately not used — they break the setuid sudo that apt installs need
+  (verified). For stronger host
   isolation, run Docker rootless or with `userns-remap` so container root
   (reachable via sudo) is not host root.
 

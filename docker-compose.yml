@@ -12,6 +12,11 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      args:
+        # Optional build-time password for the agent user. Leave unset to keep
+        # the account locked (sudo cannot authenticate). Passed at build time
+        # only; needs a rebuild to take effect.
+        AGENT_PASSWORD: "${SANDBOX_AGENT_PASSWORD:-}"
     image: sandboxd:latest
     container_name: sandboxd
     restart: unless-stopped

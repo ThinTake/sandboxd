@@ -26,7 +26,7 @@ test: web
 	go test ./...
 
 docker-build:
-	docker build -f docker/Dockerfile -t $(IMAGE) .
+	docker build -f docker/Dockerfile --build-arg AGENT_PASSWORD="$(SANDBOX_AGENT_PASSWORD)" -t $(IMAGE) .
 
 # Run the published image. The API key is passed through the environment;
 # bind a host workspace directory to /workspace and publish the daemon on

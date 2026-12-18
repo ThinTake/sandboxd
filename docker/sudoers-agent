@@ -1,1 +1,4 @@
-agent ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/apt, /usr/bin/dpkg
+# The agent may install OS packages as root, but sudo must authenticate with
+# the agent user's password. No password caching: every sudo call asks again.
+Defaults:agent timestamp_timeout=0
+agent ALL=(root) /usr/bin/apt-get, /usr/bin/apt, /usr/bin/dpkg
