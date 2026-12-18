@@ -916,6 +916,26 @@
     }
   }
 
+  // autofocus attribute alone loses to the context menu's focus-restore on
+  // close; refocus after mount (rAF defers past the menu teardown).
+  function focusTreeInput(selector: string) {
+    const raf = requestAnimationFrame(() => {
+      const el = treeEl?.querySelector<HTMLInputElement>(selector);
+      if (!el) return;
+      el.focus();
+      el.select();
+    });
+    return () => cancelAnimationFrame(raf);
+  }
+
+  $effect(() => {
+    if (creating) return focusTreeInput('input[data-create-name]');
+  });
+
+  $effect(() => {
+    if (renaming) return focusTreeInput('input[data-rename-name]');
+  });
+
   onMount(() => {
     window.addEventListener('dragover', onWindowDragOver);
     window.addEventListener('drop', onWindowDrop);
@@ -944,6 +964,7 @@
     <Input
       class="h-6 min-w-0 flex-1 rounded-sm px-1 py-0 text-xs"
       aria-label="Rename {entry.name}"
+      data-rename-name=""
       bind:value={renaming.value}
       autofocus
       onfocus={(event) => event.currentTarget.select()}
@@ -1234,6 +1255,7 @@
               <Input
                 class="h-6 min-w-0 flex-1 rounded-sm px-1 py-0 text-xs"
                 aria-label={creating.kind === 'folder' ? 'New folder name' : 'New file name'}
+                data-create-name=""
                 placeholder={creating.kind === 'folder' ? 'Folder name…' : 'File name…'}
                 bind:value={creating.value}
                 autofocus
