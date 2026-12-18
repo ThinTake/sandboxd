@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ThinTake/sandboxd/internal/agentenv"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -164,6 +165,7 @@ func grepWithRipgrepGuarded(ctx context.Context, cancel context.CancelFunc, guar
 
 	cmd := exec.CommandContext(ctx, rgPath, cmdArgs...)
 	cmd.Dir = workDir
+	cmd.Env = agentenv.SanitizeEnviron(os.Environ())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, false, err

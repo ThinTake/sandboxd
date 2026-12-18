@@ -62,11 +62,8 @@ type Group struct {
 }
 
 // environ returns the environment for a spawned shell: the daemon's
-// environment with the configured extra PATH directories prepended.
+// environment with API key secrets stripped and extra PATH directories prepended.
 func (g *Group) environ() []string {
-	if g.pathStore == nil {
-		return nil // nil Cmd.Env = inherit parent environment
-	}
 	return g.pathStore.Environ(os.Environ())
 }
 

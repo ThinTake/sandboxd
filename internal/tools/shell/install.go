@@ -268,7 +268,9 @@ func (g *Group) UninstallToolchain(name string) (ToolchainUninstall, error) {
 func toolchainVersion(path string, args []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, args...).Output()
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = agentenv.SanitizeEnviron(os.Environ())
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

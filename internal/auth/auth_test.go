@@ -344,7 +344,7 @@ func TestRequireAuthNilAuthenticator(t *testing.T) {
 	}
 }
 
-func TestRequireAuthWithQueryKey(t *testing.T) {
+func TestRequireAPIKeyWithQueryKey(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	a := newTestAuthenticator(t, WithClock(func() time.Time { return now }))
 	session := a.issueSession(now)
@@ -353,7 +353,7 @@ func TestRequireAuthWithQueryKey(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("protected"))
 	})
-	handler := RequireAuthWithQueryKey(a, next, "api_key")
+	handler := RequireAPIKeyWithQueryKey(a, next, "api_key")
 
 	tests := []struct {
 		name       string
@@ -372,8 +372,8 @@ func TestRequireAuthWithQueryKey(t *testing.T) {
 		{name: "valid header, empty query", authorize: "Bearer " + testKeyAlpha, query: "api_key=", wantStatus: http.StatusOK},
 		{name: "invalid header, valid query", authorize: "Bearer wrong", query: "api_key=" + testKeyAlpha, wantStatus: http.StatusUnauthorized},
 		{name: "empty bearer header, valid query", authorize: "Bearer ", query: "api_key=" + testKeyAlpha, wantStatus: http.StatusUnauthorized},
-		{name: "cookie only", cookie: &http.Cookie{Name: DefaultCookieName, Value: session}, wantStatus: http.StatusOK},
-		{name: "cookie plus invalid query", cookie: &http.Cookie{Name: DefaultCookieName, Value: session}, query: "api_key=wrong", wantStatus: http.StatusOK},
+		{name: "cookie only rejected", cookie: &http.Cookie{Name: DefaultCookieName, Value: session}, wantStatus: http.StatusUnauthorized},
+		{name: "cookie plus valid query", cookie: &http.Cookie{Name: DefaultCookieName, Value: session}, query: "api_key=" + testKeyAlpha, wantStatus: http.StatusOK},
 		{name: "no credentials", wantStatus: http.StatusUnauthorized},
 		{name: "other query parameter ignored", query: "key=" + testKeyAlpha, wantStatus: http.StatusUnauthorized},
 		{name: "noop authenticator", auth: NoopAuthenticator{}, wantStatus: http.StatusOK},
@@ -383,7 +383,7 @@ func TestRequireAuthWithQueryKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := handler
 			if tt.auth != nil {
-				h = RequireAuthWithQueryKey(tt.auth, next, "api_key")
+				h = RequireAPIKeyWithQueryKey(tt.auth, next, "api_key")
 			}
 			target := "/protected"
 			if tt.query != "" {
@@ -411,23 +411,23 @@ func TestRequireAuthWithQueryKey(t *testing.T) {
 	}
 }
 
-func TestRequireAuthWithQueryKeyNilAuthenticator(t *testing.T) {
+func TestRequireAPIKeyWithQueryKeyNilAuthenticator(t *testing.T) {
 	rec := httptest.NewRecorder()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	RequireAuthWithQueryKey(nil, next, "api_key").ServeHTTP(
+	RequireAPIKeyWithQueryKey(nil, next, "api_key").ServeHTTP(
 		rec, httptest.NewRequest(http.MethodGet, "/?api_key="+testKeyAlpha, nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", rec.Code)
 	}
 }
 
-func TestRequireAuthWithQueryKeyDoesNotMutateRequest(t *testing.T) {
+func TestRequireAPIKeyWithQueryKeyDoesNotMutateRequest(t *testing.T) {
 	a := newTestAuthenticator(t)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	req := httptest.NewRequest(http.MethodGet, "/protected?api_key="+testKeyAlpha, nil)
 
 	rec := httptest.NewRecorder()
-	RequireAuthWithQueryKey(a, next, "api_key").ServeHTTP(rec, req)
+	RequireAPIKeyWithQueryKey(a, next, "api_key").ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -569,6 +569,7 @@ func TestAuthRateLimiting(t *testing.T) {
 		WithRateLimit(3, time.Minute),
 	)
 
+	// First 3 wrong attempts return 401; 4th wrong attempt returns 429.
 	for i := range 3 {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"wrong"}`))
 		req.RemoteAddr = "10.0.0.5:12345"
@@ -579,34 +580,76 @@ func TestAuthRateLimiting(t *testing.T) {
 		}
 	}
 
-	// 4th attempt is throttled even with a valid key.
-	blockedReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testKeyAlpha+`"}`))
+	blockedReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"wrong"}`))
 	blockedReq.RemoteAddr = "10.0.0.5:12345"
 	blockedRec := httptest.NewRecorder()
 	a.LoginHandler().ServeHTTP(blockedRec, blockedReq)
 	if blockedRec.Code != http.StatusTooManyRequests {
-		t.Fatalf("blocked status = %d, want 429", blockedRec.Code)
+		t.Fatalf("blocked wrong-key status = %d, want 429", blockedRec.Code)
 	}
 	if blockedRec.Header().Get("Retry-After") == "" {
 		t.Error("missing Retry-After header on 429")
 	}
 
-	// Different IP is unaffected.
-	otherReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testKeyAlpha+`"}`))
-	otherReq.RemoteAddr = "10.0.0.6:12345"
-	otherRec := httptest.NewRecorder()
-	a.LoginHandler().ServeHTTP(otherRec, otherReq)
-	if otherRec.Code != http.StatusOK {
-		t.Fatalf("other IP status = %d, want 200", otherRec.Code)
+	// Same IP with valid credentials is NEVER locked out (even via RequireAuth / RequireAPIKey).
+	protected := RequireAuth(a, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	validBearerReq := httptest.NewRequest(http.MethodGet, "/api/v1/files", nil)
+	validBearerReq.RemoteAddr = "10.0.0.5:12345"
+	validBearerReq.Header.Set("Authorization", "Bearer "+testKeyAlpha)
+	validBearerRec := httptest.NewRecorder()
+	protected.ServeHTTP(validBearerRec, validBearerReq)
+	if validBearerRec.Code != http.StatusOK {
+		t.Fatalf("valid Bearer while IP over failure budget = %d, want 200", validBearerRec.Code)
 	}
 
-	// After the window expires, the original IP can authenticate again.
+	// Valid login succeeds while IP is over budget and resets the bucket.
+	validLoginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testKeyAlpha+`"}`))
+	validLoginReq.RemoteAddr = "10.0.0.5:12345"
+	validLoginRec := httptest.NewRecorder()
+	a.LoginHandler().ServeHTTP(validLoginRec, validLoginReq)
+	if validLoginRec.Code != http.StatusOK {
+		t.Fatalf("valid login while IP over failure budget = %d, want 200", validLoginRec.Code)
+	}
+
+	// Exhaust budget again on RequireAuth and confirm valid cookie stays 200 while bad attempts get 429.
+	session := a.issueSession(now)
+	for range 3 {
+		badReq := httptest.NewRequest(http.MethodGet, "/api/v1/files", nil)
+		badReq.RemoteAddr = "10.0.0.5:12345"
+		badReq.Header.Set("Authorization", "Bearer wrong")
+		badRec := httptest.NewRecorder()
+		protected.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusUnauthorized {
+			t.Fatalf("bad bearer status = %d, want 401", badRec.Code)
+		}
+	}
+	overBudgetBad := httptest.NewRequest(http.MethodGet, "/api/v1/files", nil)
+	overBudgetBad.RemoteAddr = "10.0.0.5:12345"
+	overBudgetBad.Header.Set("Authorization", "Bearer wrong")
+	overBudgetRec := httptest.NewRecorder()
+	protected.ServeHTTP(overBudgetRec, overBudgetBad)
+	if overBudgetRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("over-budget bad bearer status = %d, want 429", overBudgetRec.Code)
+	}
+
+	validCookieReq := httptest.NewRequest(http.MethodGet, "/api/v1/files", nil)
+	validCookieReq.RemoteAddr = "10.0.0.5:12345"
+	validCookieReq.AddCookie(&http.Cookie{Name: DefaultCookieName, Value: session})
+	validCookieRec := httptest.NewRecorder()
+	protected.ServeHTTP(validCookieRec, validCookieReq)
+	if validCookieRec.Code != http.StatusOK {
+		t.Fatalf("valid cookie while IP over failure budget = %d, want 200", validCookieRec.Code)
+	}
+
+	// After the window expires, wrong attempts return 401 again (bucket aged out).
 	now = now.Add(61 * time.Second)
-	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testKeyAlpha+`"}`))
-	okReq.RemoteAddr = "10.0.0.5:12345"
-	okRec := httptest.NewRecorder()
-	a.LoginHandler().ServeHTTP(okRec, okReq)
-	if okRec.Code != http.StatusOK {
-		t.Fatalf("post-window status = %d, want 200", okRec.Code)
+	postWindowBad := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"wrong"}`))
+	postWindowBad.RemoteAddr = "10.0.0.5:12345"
+	postWindowRec := httptest.NewRecorder()
+	a.LoginHandler().ServeHTTP(postWindowRec, postWindowBad)
+	if postWindowRec.Code != http.StatusUnauthorized {
+		t.Fatalf("post-window wrong key status = %d, want 401", postWindowRec.Code)
 	}
 }

@@ -519,3 +519,16 @@ func waitForLogContains(t *testing.T, group *Group, jobID, want string, timeout 
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+func TestShellForegroundStripsAPIKeyWithoutPathStore(t *testing.T) {
+	t.Setenv("SANDBOX_API_KEY", "secret-foreground-key")
+	t.Setenv("SANDBOX_AUTH_API_KEYS", "secret-alias-key")
+	group, _ := newTestShellGroup(t)
+
+	result := decodeResult[foregroundResult](t, group.shell(context.Background(), shellArgs{
+		Command: `printf '%s|%s' "$SANDBOX_API_KEY" "$SANDBOX_AUTH_API_KEYS"`,
+	}))
+	if result.StdoutStderr != "|" {
+		t.Fatalf("foreground shell leaked API key env: got %q, want %q", result.StdoutStderr, "|")
+	}
+}

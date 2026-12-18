@@ -33,7 +33,7 @@ const (
 // events in store: tool.started before a tools/call is handled and
 // tool.completed/tool.failed after, plus client.connected after a
 // successful initialize. It must be mounted INSIDE the auth wrapper
-// (RequireAuthWithQueryKey(auth, Middleware(store, mcpHandler), "api_key"))
+// (RequireAPIKeyWithQueryKey(auth, Middleware(store, mcpHandler), "api_key"))
 // so unauthenticated requests never reach it and never create events.
 //
 // Only POST requests are inspected; every other method (including the GET

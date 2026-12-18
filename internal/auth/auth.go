@@ -189,10 +189,6 @@ func (a *BearerAuthenticator) LoginHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		now := a.now()
 		ip := clientIP(r)
-		if allowed, retryAfter := a.limiter.allow(ip, now); !allowed {
-			writeRateLimited(w, retryAfter)
-			return
-		}
 
 		key, ok := bearerToken(r.Header.Get("Authorization"))
 		if !ok && r.Body != nil {
@@ -208,7 +204,10 @@ func (a *BearerAuthenticator) LoginHandler() http.Handler {
 			}
 		}
 		if !ok || !a.checkAPIKey(key) {
-			a.limiter.recordFailure(ip, now)
+			if limited, retryAfter := a.limiter.recordFailureOrLimit(ip, now); limited {
+				writeRateLimited(w, retryAfter)
+				return
+			}
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"authenticated": false,
 				"error":         "invalid API key",
@@ -414,45 +413,37 @@ func RequireAuth(auth Authenticator, next http.Handler) http.Handler {
 	return requireAuthWith(auth, false, next, "")
 }
 
-// RequireAuthWithQueryKey wraps next like RequireAuth, but when the request has
-// no Authorization header it also accepts the API key from the URL query
-// parameter paramName (for clients that cannot set headers). The key is copied
-// onto a cloned request as "Authorization: Bearer <key>" so it goes through the
-// same authenticator path; the caller's request is never mutated. A non-empty
-// Authorization header always wins: an invalid header is never rescued by a
-// valid query key. Empty query values count as absent.
-func RequireAuthWithQueryKey(auth Authenticator, next http.Handler, paramName string) http.Handler {
-	return requireAuthWith(auth, false, next, paramName)
-}
-
 // RequireAPIKey wraps next like RequireAuth, but rejects browser session
 // cookies when auth implements APIKeyAuthenticator (used on /mcp).
 func RequireAPIKey(auth Authenticator, next http.Handler) http.Handler {
 	return requireAuthWith(auth, true, next, "")
 }
 
-// RequireAPIKeyWithQueryKey is RequireAPIKey with optional query-parameter fallback.
+// RequireAPIKeyWithQueryKey is RequireAPIKey with optional query-parameter fallback
+// (for clients that cannot set an Authorization header). The key is copied onto
+// a cloned request as "Authorization: Bearer <key>" so the caller's request is
+// never mutated. A non-empty Authorization header always wins.
 func RequireAPIKeyWithQueryKey(auth Authenticator, next http.Handler, paramName string) http.Handler {
 	return requireAuthWith(auth, true, next, paramName)
 }
 
 type rateLimitedAuthenticator interface {
-	checkRateLimit(r *http.Request) (allowed bool, retryAfter time.Duration)
-	recordAuthFailure(r *http.Request)
+	recordAuthFailureOrLimit(r *http.Request) (limited bool, retryAfter time.Duration)
+	resetAuthRateLimit(r *http.Request)
 }
 
-func (a *BearerAuthenticator) checkRateLimit(r *http.Request) (bool, time.Duration) {
+func (a *BearerAuthenticator) recordAuthFailureOrLimit(r *http.Request) (bool, time.Duration) {
 	if a.limiter == nil {
-		return true, 0
+		return false, 0
 	}
-	return a.limiter.allow(clientIP(r), a.now())
+	return a.limiter.recordFailureOrLimit(clientIP(r), a.now())
 }
 
-func (a *BearerAuthenticator) recordAuthFailure(r *http.Request) {
+func (a *BearerAuthenticator) resetAuthRateLimit(r *http.Request) {
 	if a.limiter == nil {
 		return
 	}
-	a.limiter.recordFailure(clientIP(r), a.now())
+	a.limiter.reset(clientIP(r))
 }
 
 func requireAuthWith(auth Authenticator, apiKeyOnly bool, next http.Handler, paramName string) http.Handler {
@@ -461,12 +452,6 @@ func requireAuthWith(auth Authenticator, apiKeyOnly bool, next http.Handler, par
 			w.Header().Set("WWW-Authenticate", `Bearer realm="sandboxd"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
-		}
-		if rl, ok := auth.(rateLimitedAuthenticator); ok {
-			if allowed, retryAfter := rl.checkRateLimit(r); !allowed {
-				writeRateLimited(w, retryAfter)
-				return
-			}
 		}
 
 		var err error
@@ -485,21 +470,22 @@ func requireAuthWith(auth Authenticator, apiKeyOnly bool, next http.Handler, par
 			}
 		} else {
 			err = auth.Authenticate(r)
-			if err != nil && paramName != "" && r.Header.Get("Authorization") == "" {
-				if key := r.URL.Query().Get(paramName); key != "" {
-					candidate := r.Clone(r.Context())
-					candidate.Header.Set("Authorization", "Bearer "+key)
-					err = auth.Authenticate(candidate)
-				}
-			}
 		}
 		if err != nil {
 			if rl, ok := auth.(rateLimitedAuthenticator); ok {
-				rl.recordAuthFailure(r)
+				if limited, retryAfter := rl.recordAuthFailureOrLimit(r); limited {
+					writeRateLimited(w, retryAfter)
+					return
+				}
 			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="sandboxd"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
+		}
+		if apiKeyOnly {
+			if rl, ok := auth.(rateLimitedAuthenticator); ok {
+				rl.resetAuthRateLimit(r)
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -573,26 +559,11 @@ func newFailureLimiter(maxFailures int, window time.Duration) *failureLimiter {
 	}
 }
 
-func (l *failureLimiter) allow(ip string, now time.Time) (bool, time.Duration) {
+// recordFailureOrLimit atomically checks whether ip has already reached the
+// failure budget and, if not, records a new failure under the same lock.
+func (l *failureLimiter) recordFailureOrLimit(ip string, now time.Time) (bool, time.Duration) {
 	if l == nil {
-		return true, 0
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	active := l.pruneIPLocked(ip, now)
-	if len(active) < l.maxFailures {
-		return true, 0
-	}
-	retry := active[0].Add(l.window).Sub(now)
-	if retry < time.Second {
-		retry = time.Second
-	}
-	return false, retry
-}
-
-func (l *failureLimiter) recordFailure(ip string, now time.Time) {
-	if l == nil {
-		return
+		return false, 0
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -600,7 +571,15 @@ func (l *failureLimiter) recordFailure(ip string, now time.Time) {
 		l.evictStaleLocked(now)
 	}
 	active := l.pruneIPLocked(ip, now)
+	if len(active) >= l.maxFailures {
+		retry := active[0].Add(l.window).Sub(now)
+		if retry < time.Second {
+			retry = time.Second
+		}
+		return true, retry
+	}
 	l.entries[ip] = append(active, now)
+	return false, 0
 }
 
 func (l *failureLimiter) reset(ip string) {

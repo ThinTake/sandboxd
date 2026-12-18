@@ -206,7 +206,7 @@ func TestMiddlewareLargeBodyGenericToolFallback(t *testing.T) {
 }
 
 // TestMiddlewareInsideAuthRejectsWithoutEvent verifies the production
-// wiring order — RequireAuthWithQueryKey(auth, Middleware(store, handler),
+// wiring order — RequireAPIKeyWithQueryKey(auth, Middleware(store, handler),
 // "api_key") — using the real authenticator: an unauthenticated request is
 // rejected before the middleware runs, so it records no event and never
 // reaches the MCP handler. (cmd/sandboxd tests verify the same guarantee
@@ -218,7 +218,7 @@ func TestMiddlewareInsideAuthRejectsWithoutEvent(t *testing.T) {
 	}
 	store := NewStore()
 	fake := &fakeMCP{payload: toolOKBody}
-	handler := auth.RequireAuthWithQueryKey(authenticator, Middleware(store, fake), "api_key")
+	handler := auth.RequireAPIKeyWithQueryKey(authenticator, Middleware(store, fake), "api_key")
 
 	// No credentials at all.
 	rec := httptest.NewRecorder()
