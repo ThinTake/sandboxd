@@ -20,31 +20,35 @@
   >
     <Tabs.Trigger
       value="files"
-      class="flex h-full items-center justify-center gap-1.5 rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-[11px] font-medium text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
+      title="Files"
+      aria-label="Files"
+      class="flex h-full items-center justify-center rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
     >
-      <FilesIcon class="size-3.5" />
-      Files
+      <FilesIcon class="size-4" />
     </Tabs.Trigger>
     <Tabs.Trigger
       value="monitor"
-      class="flex h-full items-center justify-center gap-1.5 rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-[11px] font-medium text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
+      title="Monitor"
+      aria-label="Monitor"
+      class="flex h-full items-center justify-center rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
     >
-      <ActivityIcon class="size-3.5" />
-      Monitor
+      <ActivityIcon class="size-4" />
     </Tabs.Trigger>
     <Tabs.Trigger
       value="processes"
-      class="flex h-full min-w-0 items-center justify-center gap-1.5 rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-[11px] font-medium text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
+      title="Processes"
+      aria-label="Processes"
+      class="flex h-full items-center justify-center rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
     >
-      <CpuIcon class="size-3.5 shrink-0" />
-      <span class="truncate">Processes</span>
+      <CpuIcon class="size-4" />
     </Tabs.Trigger>
     <Tabs.Trigger
       value="settings"
-      class="flex h-full items-center justify-center gap-1.5 rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-[11px] font-medium text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
+      title="Settings"
+      aria-label="Settings"
+      class="flex h-full items-center justify-center rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
     >
-      <SettingsIcon class="size-3.5" />
-      Settings
+      <SettingsIcon class="size-4" />
     </Tabs.Trigger>
   </Tabs.List>
 
