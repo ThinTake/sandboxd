@@ -1,9 +1,11 @@
-# Frontend dependencies and build junk. Note: internal/webui/dist is
-# intentionally NOT ignored — the built bundle is committed so that
-# `go build ./...` works from a fresh checkout without Node.
+# Frontend dependencies and build junk.
 web/node_modules/
 web/*.local
 web/dist-ssr/
+# Generated web UI bundle embedded by Go (internal/webui/embed.go). Build it
+# with `make web` (or `cd web && npm ci && npm run build`) before `go build` or
+# `go test`; Docker builds it in the web-builder stage. Never commit it.
+internal/webui/dist/
 *.log
 # Local secrets for docker compose (SANDBOX_API_KEY etc.)
 .env

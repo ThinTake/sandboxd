@@ -92,14 +92,15 @@ For `code_run` and the shell tools you'll also want `bash`, `python3`, `node`,
 when `rg` is missing.
 
 ```bash
-# Optional: rebuild the frontend (a built bundle is committed in
-# internal/webui/dist, so `go build` works without Node on a fresh checkout)
+# Required first: build the web UI into internal/webui/dist, which the Go
+# binary embeds. That output is generated and gitignored, so a fresh checkout
+# does not contain it. Skip this if you use `make build`, which runs both steps.
 cd web && npm ci && npm run build && cd ..
 
 # Configure: env var or a config file (see Configuration below)
 export SANDBOX_API_KEY='dev-secret-123'
 
-# Build and run the single binary
+# Build and run the single binary (requires the web build above)
 go build -o sandboxd ./cmd/sandboxd
 ./sandboxd
 ```
@@ -530,12 +531,19 @@ git host, and use `git@github.com:owner/repo.git` remotes.
 ## Development
 
 ```bash
-make web          # cd web && npm ci && npm run build
+make web          # cd web && npm ci && npm run build -> internal/webui/dist
 make build        # web + go build -o sandboxd ./cmd/sandboxd
-make test         # go test ./...
+make test         # web + go test ./...
 make docker-build # docker build -f docker/Dockerfile -t sandboxd:latest .
 make docker-run   # run the image (see above; override SANDBOX_API_KEY!)
 ```
+
+The Go binary embeds `internal/webui/dist` via `go:embed`. That directory is
+generated and **gitignored** (never commit it). Build the web app first with
+`make web` (or `cd web && npm ci && npm run build`) before running a plain
+`go build`, `go test`, or `go vet`; `make build` and `make test` do this
+automatically. Docker builds the UI in its `web-builder` stage, so the host
+bundle is not needed for `docker build`.
 
 Frontend dev server: `cd web && npm run dev` (the SvelteKit Vite server proxies
 `/api` — including terminal WebSockets — to `http://localhost:8080`), then run
@@ -553,7 +561,7 @@ internal/tools/files/    read/glob/grep/edit/write/patch/delete + PathGuard
 internal/tools/shell/    shell/shell_output/shell_kill + job manager
 internal/tools/code/     code_run
 internal/terminal/       PTY session manager
-internal/webui/          REST API, terminal WS, embedded UI (dist/)
+internal/webui/          REST API, terminal WS, embedded UI (generated dist/, gitignored)
 web/                     SvelteKit + shadcn-svelte + TypeScript frontend
 docker/Dockerfile        multi-stage image (see above)
 config.example.yaml      annotated example configuration

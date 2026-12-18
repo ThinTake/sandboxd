@@ -5,9 +5,9 @@
 .env
 
 # Host build outputs must never enter the image build context. In
-# particular internal/webui/dist is rebuilt from web/ in the web-builder
-# stage and overlaid in the go-builder stage; the committed host bundle is
-# only for local `go build` runs outside Docker.
+# particular internal/webui/dist is generated (gitignored) and rebuilt from
+# web/ in the web-builder stage, then overlaid in the go-builder stage; local
+# `go build` runs must build the web app first.
 internal/webui/dist
 web/node_modules
 

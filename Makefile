@@ -15,12 +15,14 @@ WORKSPACE_DIR ?= $(CURDIR)/workspace
 web:
 	cd web && npm ci && npm run build
 
-# Build the single-binary daemon (rebuilds the frontend first so the
-# embedded bundle is never stale).
+# Build the single-binary daemon (rebuilds the gitignored frontend bundle
+# first so the embedded dist/ is always present and never stale).
 build: web
 	go build -o sandboxd ./cmd/sandboxd
 
-test:
+# Go tests compile the embedded web UI, so build it first. Plain
+# `go test ./...` works once `make web` has generated internal/webui/dist.
+test: web
 	go test ./...
 
 docker-build:

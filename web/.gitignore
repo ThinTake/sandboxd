@@ -9,8 +9,8 @@ lerna-debug.log*
 
 node_modules
 .svelte-kit
-# The SvelteKit build writes ../internal/webui/dist, which is committed on
-# purpose (see repo-root .gitignore). Local Vite/SvelteKit caches stay ignored.
+# The SvelteKit build writes ../internal/webui/dist, which is generated and
+# ignored by the repo-root .gitignore. Local Vite/SvelteKit caches stay ignored.
 *.local
 
 # Editor directories and files
