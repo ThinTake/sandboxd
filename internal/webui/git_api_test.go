@@ -309,6 +309,137 @@ func TestGitPushPullWithLocalRemote(t *testing.T) {
 	}
 }
 
+func TestGitCommitHistoryAndCommitDiff(t *testing.T) {
+	env := newTestEnv(t, 1, false)
+	setupGitRepo(t, env.workspace)
+
+	// Unborn branch: no commits yet, empty history instead of an error.
+	resp := env.request(t, http.MethodGet, "/api/v1/git/commits", nil, "", true)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("empty history status = %d: %s", resp.StatusCode, body)
+	}
+	empty := decodeResponse[gitCommitListResponse](t, resp)
+	if len(empty.Commits) != 0 || empty.HasMore {
+		t.Fatalf("empty history = %+v, want no commits", empty)
+	}
+
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "a.txt"), "one\n")
+	runGitCmd(t, env.workspace, "add", "a.txt")
+	runGitCmd(t, env.workspace, "commit", "-qm", "first commit")
+	firstOID := strings.TrimSpace(runGitCmd(t, env.workspace, "rev-parse", "HEAD"))
+
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "a.txt"), "two\n")
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "b.txt"), "bee\n")
+	runGitCmd(t, env.workspace, "add", "-A")
+	runGitCmd(t, env.workspace, "commit", "-qm", "second commit")
+	secondOID := strings.TrimSpace(runGitCmd(t, env.workspace, "rev-parse", "HEAD"))
+
+	runGitCmd(t, env.workspace, "rm", "-q", "b.txt")
+	runGitCmd(t, env.workspace, "commit", "-qm", "delete b")
+	thirdOID := strings.TrimSpace(runGitCmd(t, env.workspace, "rev-parse", "HEAD"))
+
+	runGitCmd(t, env.workspace, "mv", "a.txt", "renamed.txt")
+	runGitCmd(t, env.workspace, "commit", "-qm", "rename a")
+	fourthOID := strings.TrimSpace(runGitCmd(t, env.workspace, "rev-parse", "HEAD"))
+
+	resp = env.request(t, http.MethodGet, "/api/v1/git/commits?limit=2", nil, "", true)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("history status = %d: %s", resp.StatusCode, body)
+	}
+	page := decodeResponse[gitCommitListResponse](t, resp)
+	if len(page.Commits) != 2 || !page.HasMore {
+		t.Fatalf("first history page = %+v, want 2 commits with has_more", page)
+	}
+	if page.Commits[0].OID != fourthOID || page.Commits[1].OID != thirdOID {
+		t.Fatalf("first history page oids = %+v, want newest-first", page.Commits)
+	}
+	newest := page.Commits[0]
+	if newest.Subject != "rename a" || newest.AuthorName != "Test User" || newest.AuthorEmail != "test@example.com" ||
+		newest.AuthorDate == "" || newest.ShortOID == "" || !strings.HasPrefix(newest.OID, newest.ShortOID) {
+		t.Fatalf("newest commit metadata = %+v", newest)
+	}
+
+	resp = env.request(t, http.MethodGet, "/api/v1/git/commits?limit=2&skip=2", nil, "", true)
+	page = decodeResponse[gitCommitListResponse](t, resp)
+	if len(page.Commits) != 2 || page.HasMore {
+		t.Fatalf("second history page = %+v, want 2 commits without has_more", page)
+	}
+	if page.Commits[0].OID != secondOID || page.Commits[1].OID != firstOID {
+		t.Fatalf("second history page oids = %+v, want second then first", page.Commits)
+	}
+
+	details := map[string]gitCommitDetailResponse{}
+	for name, oid := range map[string]string{
+		"first": firstOID, "second": secondOID, "third": thirdOID, "fourth": fourthOID,
+	} {
+		resp = env.request(t, http.MethodGet, "/api/v1/git/commits/"+oid, nil, "", true)
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s commit detail status = %d: %s", name, resp.StatusCode, body)
+		}
+		detail := decodeResponse[gitCommitDetailResponse](t, resp)
+		if detail.OID != oid {
+			t.Fatalf("%s commit detail oid = %q, want %q", name, detail.OID, oid)
+		}
+		details[name] = detail
+	}
+	if len(details["first"].Files) != 1 || details["first"].Files[0].Path != "a.txt" || details["first"].Files[0].Status != "A" {
+		t.Fatalf("first commit files = %+v, want A a.txt", details["first"].Files)
+	}
+	if len(details["second"].Files) != 2 {
+		t.Fatalf("second commit files = %+v, want M a.txt and A b.txt", details["second"].Files)
+	}
+	if len(details["third"].Files) != 1 || details["third"].Files[0].Path != "b.txt" || details["third"].Files[0].Status != "D" {
+		t.Fatalf("third commit files = %+v, want D b.txt", details["third"].Files)
+	}
+	if len(details["fourth"].Files) != 1 {
+		t.Fatalf("fourth commit files = %+v, want R a.txt -> renamed.txt", details["fourth"].Files)
+	}
+	renamed := details["fourth"].Files[0]
+	if renamed.Path != "renamed.txt" || renamed.OrigPath != "a.txt" || renamed.Status != "R" {
+		t.Fatalf("rename detail = %+v, want R a.txt -> renamed.txt", renamed)
+	}
+
+	checkDiff := func(query, wantOriginal, wantModified, wantCommit string) {
+		t.Helper()
+		resp := env.request(t, http.MethodGet, "/api/v1/git/diff?"+query, nil, "", true)
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("diff %s status = %d: %s", query, resp.StatusCode, body)
+		}
+		diff := decodeResponse[gitDiffResponse](t, resp)
+		if diff.Original != wantOriginal || diff.Modified != wantModified || diff.Commit != wantCommit || diff.Staged {
+			t.Fatalf("diff %s = %+v, want original %q modified %q commit %q", query, diff, wantOriginal, wantModified, wantCommit)
+		}
+	}
+	checkDiff("path=a.txt&commit="+firstOID, "", "one\n", firstOID)
+	checkDiff("path=a.txt&commit="+secondOID, "one\n", "two\n", secondOID)
+	checkDiff("path=b.txt&commit="+thirdOID, "bee\n", "", thirdOID)
+	checkDiff("path=renamed.txt&orig_path=a.txt&commit="+fourthOID, "two\n", "two\n", fourthOID)
+
+	for _, suffix := range []string{
+		"/api/v1/git/commits?limit=0",
+		"/api/v1/git/commits?limit=101",
+		"/api/v1/git/commits?skip=-1",
+		"/api/v1/git/commits/not-hex",
+		"/api/v1/git/commits/abcdef0123456789",
+		"/api/v1/git/diff?path=a.txt&commit=not-hex",
+	} {
+		resp = env.request(t, http.MethodGet, suffix, nil, "", true)
+		if resp.StatusCode != http.StatusBadRequest {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("GET %s status = %d: %s, want 400", suffix, resp.StatusCode, body)
+		}
+	}
+
+	nonRepo := newTestEnv(t, 1, false)
+	if resp := nonRepo.request(t, http.MethodGet, "/api/v1/git/commits", nil, "", true); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("non-repo history status = %d, want 400", resp.StatusCode)
+	}
+}
+
 func TestGitRoutesRequireAuth(t *testing.T) {
 	env := newTestEnv(t, 1, false)
 	cases := []struct {
@@ -316,7 +447,9 @@ func TestGitRoutesRequireAuth(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api/v1/git/status"},
-		{http.MethodGet, "/api/v1/git/diff?path=a.txt"},
+		{http.MethodGet, "/api/v1/git/commits"},
+		{http.MethodGet, "/api/v1/git/commits/deadbeef"},
+		{http.MethodGet, "/api/v1/git/diff?path=a.txt&commit=deadbeef"},
 		{http.MethodPost, "/api/v1/git/stage"},
 		{http.MethodPost, "/api/v1/git/unstage"},
 		{http.MethodPost, "/api/v1/git/discard"},

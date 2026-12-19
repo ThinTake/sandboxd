@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import * as monaco from 'monaco-editor/editor/editor.api';
-  import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
-  import JsonWorker from 'monaco-editor/language/json/json.worker?worker';
+  import '#lib/monacoEnv.js';
   // Only the languages mapped by languageForPath are registered. The
   // Monarch tokenizers load lazily; JSON gets the validation worker.
   import 'monaco-editor/languages/definitions/typescript/register.js';
@@ -36,13 +35,6 @@
   } from '#lib/state/editorViewState.js';
   import { preferences } from '#lib/state/preferences.svelte.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
-
-  globalThis.MonacoEnvironment = {
-    getWorker(_workerId: string, label: string): Worker {
-      if (label === 'json') return new JsonWorker();
-      return new EditorWorker();
-    },
-  };
 
   let { viewId, docId }: { viewId: string; docId: string } = $props();
 

@@ -40,6 +40,7 @@
       case 'edit':
         return 'text';
       case 'git-diff':
+        if (doc.diff?.commit) return `Commit ${doc.diff.commit.slice(0, 7)}`;
         return doc.diff?.staged ? 'Staged' : 'Changes';
       default:
         return doc.oversized ? 'too large' : 'binary';

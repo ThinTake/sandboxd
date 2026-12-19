@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import * as monaco from 'monaco-editor/editor/editor.api';
+  import '#lib/monacoEnv.js';
   import { languageForPath } from '#lib/fileKind.js';
   import { preferences } from '#lib/state/preferences.svelte.js';
   import { isMobile } from '#lib/state/viewport.svelte.js';

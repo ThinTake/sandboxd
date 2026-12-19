@@ -306,9 +306,35 @@ export interface GitDiff {
   path: string;
   orig_path?: string;
   staged: boolean;
+  commit?: string;
   binary: boolean;
   original: string;
   modified: string;
+}
+
+export interface GitCommitSummary {
+  oid: string;
+  short_oid: string;
+  subject: string;
+  author_name: string;
+  author_email: string;
+  author_date: string;
+}
+
+export interface GitCommitList {
+  commits: GitCommitSummary[];
+  has_more: boolean;
+}
+
+export interface GitCommitChange {
+  path: string;
+  orig_path?: string;
+  status: string;
+}
+
+export interface GitCommitDetail {
+  oid: string;
+  files: GitCommitChange[];
 }
 
 export interface GitOutput {
@@ -319,10 +345,19 @@ export function getGitStatus(): Promise<GitStatus> {
   return request<GitStatus>('/api/v1/git/status');
 }
 
-export function getGitDiff(path: string, staged: boolean, origPath = ''): Promise<GitDiff> {
+export function getGitCommits(skip = 0, limit = 20): Promise<GitCommitList> {
+  return request<GitCommitList>(`/api/v1/git/commits?skip=${skip}&limit=${limit}`);
+}
+
+export function getGitCommit(oid: string): Promise<GitCommitDetail> {
+  return request<GitCommitDetail>(`/api/v1/git/commits/${encodeURIComponent(oid)}`);
+}
+
+export function getGitDiff(path: string, staged: boolean, origPath = '', commit = ''): Promise<GitDiff> {
   let url = `/api/v1/git/diff?path=${encodeURIComponent(path)}`;
   if (staged) url += '&staged=1';
   if (origPath) url += `&orig_path=${encodeURIComponent(origPath)}`;
+  if (commit) url += `&commit=${encodeURIComponent(commit)}`;
   return request<GitDiff>(url);
 }
 

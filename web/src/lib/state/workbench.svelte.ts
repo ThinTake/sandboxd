@@ -51,6 +51,7 @@ export interface GitDiffDoc {
   relPath: string;
   origPath: string;
   staged: boolean;
+  commit: string;
   original: string;
   modified: string;
   binary: boolean;
@@ -508,8 +509,9 @@ class WorkbenchState {
       const relPath = doc.diff.relPath;
       const staged = doc.diff.staged;
       const origPath = doc.diff.origPath;
+      const commit = doc.diff.commit;
       try {
-        const data = await getGitDiff(relPath, staged, origPath);
+        const data = await getGitDiff(relPath, staged, origPath, commit);
         const cur = current();
         if (!cur || !cur.diff) return;
         cur.diff = {
@@ -812,10 +814,14 @@ class WorkbenchState {
     return viewId;
   }
 
-  /** Open (or focus and refresh) a working-tree or staged diff for a git path. */
-  openGitDiff(relPath: string, staged: boolean, origPath = ''): string | null {
+  /** Open (or focus and refresh) a working-tree, staged, or commit diff for a git path. */
+  openGitDiff(relPath: string, staged: boolean, origPath = '', commit = ''): string | null {
     const existing = Object.values(this.docs).find(
-      (d) => d.kind === 'git-diff' && d.diff?.relPath === relPath && d.diff.staged === staged,
+      (d) =>
+        d.kind === 'git-diff' &&
+        d.diff?.relPath === relPath &&
+        d.diff.staged === staged &&
+        d.diff.commit === commit,
     );
     if (existing) {
       const views = this.viewsForDoc(existing.id);
@@ -828,10 +834,13 @@ class WorkbenchState {
         return viewId;
       }
     }
-    const doc = this.#createDocRecord(`git-diff:${staged ? 'staged' : 'worktree'}:${relPath}`);
+    const key = commit ? `commit:${commit}` : staged ? 'staged' : 'worktree';
+    const doc = this.#createDocRecord(`git-diff:${key}:${relPath}`);
     doc.kind = 'git-diff';
-    doc.name = `${baseName(relPath)} (${staged ? 'Staged' : 'Changes'})`;
-    doc.diff = { relPath, origPath, staged, original: '', modified: '', binary: false };
+    doc.name = commit
+      ? `${baseName(relPath)} (${commit.slice(0, 7)})`
+      : `${baseName(relPath)} (${staged ? 'Staged' : 'Changes'})`;
+    doc.diff = { relPath, origPath, staged, commit, original: '', modified: '', binary: false };
     const viewId = this.#createView(doc.id, null);
     if (!viewId) {
       this.#disposeDoc(doc.id);

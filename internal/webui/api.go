@@ -146,6 +146,8 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 	mount("DELETE /api/v1/files", a.handleFileDelete)
 
 	mount("GET /api/v1/git/status", a.handleGitStatus)
+	mount("GET /api/v1/git/commits", a.handleGitCommits)
+	mount("GET /api/v1/git/commits/{oid}", a.handleGitCommitDetail)
 	mount("GET /api/v1/git/diff", a.handleGitDiff)
 	mount("POST /api/v1/git/stage", a.handleGitStage)
 	mount("POST /api/v1/git/unstage", a.handleGitUnstage)

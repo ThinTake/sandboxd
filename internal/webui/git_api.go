@@ -44,9 +44,35 @@ type gitDiffResponse struct {
 	Path     string `json:"path"`
 	OrigPath string `json:"orig_path,omitempty"`
 	Staged   bool   `json:"staged"`
+	Commit   string `json:"commit,omitempty"`
 	Binary   bool   `json:"binary"`
 	Original string `json:"original"`
 	Modified string `json:"modified"`
+}
+
+type gitCommitSummary struct {
+	OID         string `json:"oid"`
+	ShortOID    string `json:"short_oid"`
+	Subject     string `json:"subject"`
+	AuthorName  string `json:"author_name"`
+	AuthorEmail string `json:"author_email"`
+	AuthorDate  string `json:"author_date"`
+}
+
+type gitCommitListResponse struct {
+	Commits []gitCommitSummary `json:"commits"`
+	HasMore bool               `json:"has_more"`
+}
+
+type gitCommitChange struct {
+	Path     string `json:"path"`
+	OrigPath string `json:"orig_path,omitempty"`
+	Status   string `json:"status"`
+}
+
+type gitCommitDetailResponse struct {
+	OID   string            `json:"oid"`
+	Files []gitCommitChange `json:"files"`
 }
 
 type gitPathsRequest struct {
@@ -281,6 +307,197 @@ func (a *API) gitShow(ctx context.Context, spec string) string {
 	return stdout
 }
 
+func validateGitCommitOID(raw string) (string, error) {
+	oid := strings.ToLower(strings.TrimSpace(raw))
+	if len(oid) < 7 || len(oid) > 64 {
+		return "", errors.New("commit oid must be 7-64 hex characters")
+	}
+	for i := 0; i < len(oid); i++ {
+		c := oid[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", errors.New("commit oid must be 7-64 hex characters")
+		}
+	}
+	return oid, nil
+}
+
+func (a *API) resolveGitCommit(ctx context.Context, raw string) (string, error) {
+	oid, err := validateGitCommitOID(raw)
+	if err != nil {
+		return "", err
+	}
+	stdout, _, err := a.runGit(ctx, gitLocalTimeout, "rev-parse", "--verify", "--quiet", oid+"^{commit}")
+	if err != nil || strings.TrimSpace(stdout) == "" {
+		return "", fmt.Errorf("unknown commit %q", raw)
+	}
+	return strings.TrimSpace(stdout), nil
+}
+
+func (a *API) gitFirstParent(ctx context.Context, oid string) (string, error) {
+	stdout, stderr, err := a.runGit(ctx, gitLocalTimeout, "rev-list", "--parents", "-n", "1", oid)
+	if err != nil {
+		return "", fmt.Errorf("%s", gitFailureMessage(err, stderr, stdout))
+	}
+	fields := strings.Fields(stdout)
+	if len(fields) < 2 {
+		return "", nil
+	}
+	return fields[1], nil
+}
+
+func (a *API) gitCommitLog(ctx context.Context, skip, limit int) ([]gitCommitSummary, bool, error) {
+	if _, _, err := a.runGit(ctx, gitLocalTimeout, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		return []gitCommitSummary{}, false, nil
+	}
+	stdout, stderr, err := a.runGit(ctx, gitLocalTimeout,
+		"log",
+		fmt.Sprintf("--skip=%d", skip),
+		fmt.Sprintf("--max-count=%d", limit+1),
+		"--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s",
+		"HEAD", "--",
+	)
+	if err != nil {
+		return nil, false, fmt.Errorf("%s", gitFailureMessage(err, stderr, stdout))
+	}
+	commits := make([]gitCommitSummary, 0)
+	for _, line := range strings.Split(strings.TrimRight(stdout, "\r\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.SplitN(strings.TrimSuffix(line, "\r"), "\x1f", 6)
+		if len(fields) != 6 {
+			continue
+		}
+		commits = append(commits, gitCommitSummary{
+			OID:         fields[0],
+			ShortOID:    fields[1],
+			AuthorName:  fields[2],
+			AuthorEmail: fields[3],
+			AuthorDate:  fields[4],
+			Subject:     fields[5],
+		})
+	}
+	hasMore := len(commits) > limit
+	if hasMore {
+		commits = commits[:limit]
+	}
+	return commits, hasMore, nil
+}
+
+func (a *API) gitCommitChanges(ctx context.Context, oid string) ([]gitCommitChange, error) {
+	parent, err := a.gitFirstParent(ctx, oid)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{
+		"diff-tree", "--no-commit-id", "--name-status", "-r", "-z",
+		"-M", "--no-ext-diff",
+	}
+	if parent == "" {
+		args = append(args, "--root", oid)
+	} else {
+		args = append(args, parent, oid)
+	}
+	stdout, stderr, err := a.runGit(ctx, gitLocalTimeout, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s", gitFailureMessage(err, stderr, stdout))
+	}
+	changes := make([]gitCommitChange, 0)
+	tokens := strings.Split(stdout, "\x00")
+	for i := 0; i < len(tokens); {
+		statusToken := tokens[i]
+		i++
+		if statusToken == "" {
+			continue
+		}
+		status := statusToken[:1]
+		rawOrig := ""
+		rawPath := ""
+		if status == "R" || status == "C" {
+			if i+1 >= len(tokens) {
+				return nil, errors.New("malformed git diff-tree output")
+			}
+			rawOrig = tokens[i]
+			rawPath = tokens[i+1]
+			i += 2
+		} else {
+			if i >= len(tokens) {
+				return nil, errors.New("malformed git diff-tree output")
+			}
+			rawPath = tokens[i]
+			i++
+		}
+		filePath, err := normalizeGitPath(rawPath)
+		if err != nil {
+			return nil, err
+		}
+		origPath := ""
+		if rawOrig != "" {
+			origPath, err = normalizeGitPath(rawOrig)
+			if err != nil {
+				return nil, err
+			}
+		}
+		changes = append(changes, gitCommitChange{
+			Path:     filePath,
+			OrigPath: origPath,
+			Status:   status,
+		})
+	}
+	return changes, nil
+}
+
+func parseGitHistoryInt(r *http.Request, name string, def, min, max int) (int, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get(name))
+	if raw == "" {
+		return def, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < min || value > max {
+		return 0, fmt.Errorf("%s must be between %d and %d", name, min, max)
+	}
+	return value, nil
+}
+
+func (a *API) handleGitCommits(w http.ResponseWriter, r *http.Request) {
+	limit, err := parseGitHistoryInt(r, "limit", 20, 1, 100)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	skip, err := parseGitHistoryInt(r, "skip", 0, 0, 1_000_000)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !a.requireGitRepo(w, r) {
+		return
+	}
+	commits, hasMore, err := a.gitCommitLog(r.Context(), skip, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, gitCommitListResponse{Commits: commits, HasMore: hasMore})
+}
+
+func (a *API) handleGitCommitDetail(w http.ResponseWriter, r *http.Request) {
+	if !a.requireGitRepo(w, r) {
+		return
+	}
+	oid, err := a.resolveGitCommit(r.Context(), r.PathValue("oid"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	files, err := a.gitCommitChanges(r.Context(), oid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, gitCommitDetailResponse{OID: oid, Files: files})
+}
+
 func (a *API) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	relPath, err := normalizeGitPath(query.Get("path"))
@@ -300,10 +517,33 @@ func (a *API) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	staged := truthy(query.Get("staged"))
-	response := gitDiffResponse{Path: relPath, OrigPath: origPath, Staged: staged}
+	commitOID := ""
+	if raw := strings.TrimSpace(query.Get("commit")); raw != "" {
+		commitOID, err = a.resolveGitCommit(r.Context(), raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	staged := commitOID == "" && truthy(query.Get("staged"))
+	response := gitDiffResponse{Path: relPath, OrigPath: origPath, Staged: staged, Commit: commitOID}
 	var original, modified string
-	if staged {
+	if commitOID != "" {
+		parent, parentErr := a.gitFirstParent(r.Context(), commitOID)
+		if parentErr != nil {
+			writeError(w, http.StatusInternalServerError, parentErr.Error())
+			return
+		}
+		oldSpec := relPath
+		if origPath != "" {
+			oldSpec = origPath
+		}
+		if parent != "" {
+			original = a.gitShow(r.Context(), parent+":"+oldSpec)
+		}
+		modified = a.gitShow(r.Context(), commitOID+":"+relPath)
+	} else if staged {
 		oldSpec := relPath
 		if origPath != "" {
 			oldSpec = origPath
