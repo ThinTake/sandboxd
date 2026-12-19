@@ -1,4 +1,6 @@
 # The agent may install OS packages as root, but sudo must authenticate with
-# the agent user's password. No password caching: every sudo call asks again.
-Defaults:agent timestamp_timeout=0
+# the agent user's password. Cache successful auth on the terminal (web UI
+# terminals get their own PTY) for 15 minutes so repeated apt calls don't
+# re-prompt; agent shell tool commands have no TTY and cannot reuse it.
+Defaults:agent timestamp_timeout=15
 agent ALL=(root) /usr/bin/apt-get, /usr/bin/apt, /usr/bin/dpkg

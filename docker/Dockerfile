@@ -96,8 +96,8 @@ RUN if [ -n "$AGENT_PASSWORD" ]; then \
         passwd -l agent; \
     fi
 
-# Password-protected sudo for apt-get/apt/dpkg only (no NOPASSWD, no cached
-# credentials). Sudoers syntax is validated at build time.
+# Password-protected sudo for apt-get/apt/dpkg only (no NOPASSWD; per-TTY auth
+# cached for 15 minutes). Sudoers syntax is validated at build time.
 COPY docker/sudoers-agent /etc/sudoers.d/agent
 RUN chmod 0440 /etc/sudoers.d/agent && /usr/sbin/visudo -cf /etc/sudoers.d/agent
 

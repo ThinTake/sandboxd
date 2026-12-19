@@ -42,7 +42,8 @@ Your workspace persists in a Docker volume across restarts;
 `docker compose down` stops it without deleting your files.
 
 Optional: set `SANDBOX_AGENT_PASSWORD` in `.env` to enable password-protected
-`sudo apt` inside the container for installing OS packages.
+`sudo apt` inside the container for installing OS packages. Successful auth is
+cached per terminal for 15 minutes.
 
 ## Connect your agent
 
@@ -100,7 +101,8 @@ and disabling tool groups you don't need (e.g.
   expose it deliberately (tunnel above) and with a long, random API key.
 - The agent runs as a non-root user inside Docker, with no host bind mounts
   and no Docker socket by default. Sudo is limited to `apt` and stays locked
-  unless you set `SANDBOX_AGENT_PASSWORD` at build time.
+  unless you set `SANDBOX_AGENT_PASSWORD` at build time. Successful sudo auth
+  is cached per TTY for 15 minutes, so a web terminal can reuse it briefly.
 - Treat the API key like a root password for the sandbox. Rotate it by
   restarting with a new value.
 
