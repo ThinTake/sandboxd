@@ -34,6 +34,7 @@ services:
       SANDBOX_API_KEY: "${SANDBOX_API_KEY:?SANDBOX_API_KEY must be set (long random secret; see .env)}"
       # Config file mounted below; env overrides (above) still win over YAML.
       SANDBOX_CONFIG: /etc/sandboxd/config.yaml
+      SANDBOX_AUTH_ALLOW_QUERY_KEY: true
     volumes:
       # Example config (edit it — or point the left side at your own file,
       # e.g. ./my-config.yaml). Applied on next `docker compose up -d`.
