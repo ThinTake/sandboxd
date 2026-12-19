@@ -181,6 +181,12 @@ export function isPathUnderDir(path: string, dir: string): boolean {
   return path.startsWith(`${base}/`) || path.startsWith(`${base}\\`);
 }
 
+export function relativePath(path: string, root: string): string | null {
+  const base = stripTrailingSeparators(root);
+  if (!base || !isPathUnderDir(path, base)) return null;
+  return path.slice(base.length + 1);
+}
+
 /**
  * The path `path` maps to after `from` is renamed to `to` (exact match or
  * directory-prefix rename), or null when `path` is unaffected. A sibling

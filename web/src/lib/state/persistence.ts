@@ -15,6 +15,8 @@ export interface PersistedView {
   preview?: boolean;
   /** Unpinned single-click preview tab, replaceable by the next single-click open. */
   temporary?: boolean;
+  /** Pinned tab anchored at the start of its group and kept by bulk close actions. */
+  pinned?: boolean;
 }
 
 export interface PersistedWorkspace {

@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   addView,
+  closeTargets,
   firstActiveViewId,
   flattenViewIds,
+  orderPinnedTabs,
   sanitizeLayout,
   splitWithView,
 } from './layout.ts';
@@ -55,6 +57,29 @@ describe('splitWithView', () => {
     assert.equal(root.views[1].activeTabIndex, 0);
   });
 
+  it('splits left with the new pane before the source group', () => {
+    const config: LayoutConfig = { root: group(['v1'], 0) };
+    assert.equal(splitWithView(config, 'v1', 'v2', 'left'), true);
+    const root = config.root as any;
+    assert.equal(root.direction, 'horizontal');
+    assert.deepEqual(root.views[0].tabs, ['v2']);
+    assert.deepEqual(root.views[1].tabs, ['v1']);
+  });
+
+  it('inserts a left sibling before the source pane in an existing row', () => {
+    const config: LayoutConfig = {
+      root: {
+        direction: 'horizontal',
+        views: [group(['a'], 0), group(['b'], 0)],
+        splitPoints: [0.5],
+      },
+    };
+    assert.equal(splitWithView(config, 'b', 'b2', 'left'), true);
+    const root = config.root as any;
+    assert.deepEqual(root.views.map((v: TabGroupConfig) => v.tabs), [['a'], ['b2'], ['b']]);
+    assert.deepEqual(root.splitPoints, [0.5, 0.75]);
+  });
+
   it('creates a vertical split for down', () => {
     const config: LayoutConfig = { root: group(['v1'], 0) };
     splitWithView(config, 'v1', 'v2', 'down');
@@ -97,6 +122,52 @@ describe('splitWithView', () => {
   it('returns false without a root or unknown source so callers can fall back', () => {
     assert.equal(splitWithView({}, 'v1', 'v2', 'right'), false);
     assert.equal(splitWithView({ root: group(['a'], 0) }, 'nope', 'v2', 'right'), false);
+  });
+});
+
+describe('closeTargets', () => {
+  it('returns the tabs on the requested side or all other tabs', () => {
+    assert.deepEqual(closeTargets(['a', 'b', 'c'], 'b', 'left'), ['a']);
+    assert.deepEqual(closeTargets(['a', 'b', 'c'], 'b', 'right'), ['c']);
+    assert.deepEqual(closeTargets(['a', 'b', 'c'], 'b', 'others'), ['a', 'c']);
+    assert.deepEqual(closeTargets(['a'], 'a', 'others'), []);
+    assert.deepEqual(closeTargets(['a'], 'missing', 'left'), []);
+  });
+
+  it('skips pinned tabs for bulk close actions', () => {
+    const pinned = new Set(['a', 'c']);
+    const isPinned = (id: string) => pinned.has(id);
+    assert.deepEqual(closeTargets(['a', 'b', 'c'], 'b', 'left', isPinned), []);
+    assert.deepEqual(closeTargets(['a', 'b', 'c'], 'b', 'others', isPinned), []);
+    assert.deepEqual(closeTargets(['a', 'b', 'c'], 'b', 'right', isPinned), []);
+    assert.deepEqual(closeTargets(['a', 'b', 'c', 'd'], 'd', 'left', isPinned), ['b']);
+  });
+});
+
+describe('orderPinnedTabs', () => {
+  it('moves pinned tabs to the start while keeping order and the active tab selected', () => {
+    const config: LayoutConfig = {
+      root: group(['a', 'b', 'c', 'd'], 2),
+    };
+    const pinned = new Set(['b', 'd']);
+    assert.equal(orderPinnedTabs(config, (id) => pinned.has(id)), true);
+    const root = config.root as TabGroupConfig;
+    assert.deepEqual(root.tabs, ['b', 'd', 'a', 'c']);
+    assert.equal(root.tabs[root.activeTabIndex], 'c');
+    assert.equal(orderPinnedTabs(config, (id) => pinned.has(id)), false);
+  });
+
+  it('orders tabs in nested groups and is a no-op on empty layouts', () => {
+    const config: LayoutConfig = {
+      root: {
+        direction: 'horizontal',
+        views: [group(['a', 'b'], 0), group(['c'], 0)],
+        splitPoints: [0.5],
+      },
+    };
+    assert.equal(orderPinnedTabs(config, (id) => id === 'b'), true);
+    assert.deepEqual(((config.root as any).views[0] as TabGroupConfig).tabs, ['b', 'a']);
+    assert.equal(orderPinnedTabs({}, () => true), false);
   });
 });
 

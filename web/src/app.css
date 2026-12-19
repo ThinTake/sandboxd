@@ -177,6 +177,16 @@
   font-style: italic;
 }
 
+/* Pinned tabs get a pin marker before the title. */
+.editor-area .horizon-layout-tabgroup__tab:has(.tab-close-btn.is-pinned)
+  .horizon-layout-tabgroup__tab-title::before {
+  content: '📌';
+  margin-right: 0.25rem;
+  font-size: 0.65em;
+  font-style: normal;
+  opacity: 0.8;
+}
+
 .editor-area .horizon-layout-tabgroup__tab-controls {
   align-self: stretch;
 }

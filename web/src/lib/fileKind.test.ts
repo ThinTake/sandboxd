@@ -15,6 +15,7 @@ import {
   isPathUnderDir,
   languageForPath,
   mimeForPath,
+  relativePath,
   retargetPathOnRename,
 } from './fileKind.ts';
 
@@ -162,6 +163,14 @@ describe('path rename / containment helpers', () => {
     assert.equal(isPathUnderDir('/w/dir/sub/a.txt', '/w/dir/'), true);
     assert.equal(isPathUnderDir('/w/dir', '/w/dir'), false);
     assert.equal(isPathUnderDir('/w/foobar', '/w/foo'), false);
+  });
+
+  it('makes paths relative to the workspace root', () => {
+    assert.equal(relativePath('/w/src/a.ts', '/w'), 'src/a.ts');
+    assert.equal(relativePath('/w/src/a.ts', '/w/'), 'src/a.ts');
+    assert.equal(relativePath('C:\\w\\src\\a.ts', 'C:\\w'), 'src\\a.ts');
+    assert.equal(relativePath('/other/a.ts', '/w'), null);
+    assert.equal(relativePath('/w/a.ts', ''), null);
   });
 });
 

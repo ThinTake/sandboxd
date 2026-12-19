@@ -18,7 +18,7 @@ export const LAYOUT_OPTIONS = {
   maxDepth: 6,
 } as const;
 
-export type SplitSide = 'right' | 'down';
+export type SplitSide = 'left' | 'right' | 'down';
 
 interface ParentEntry {
   parent: SplitConfig;
@@ -134,12 +134,13 @@ export function splitWithView(
   const group = findGroup(config, sourceViewId);
   if (!group) return false;
 
-  const direction = side === 'right' ? 'horizontal' : 'vertical';
+  const direction = side === 'down' ? 'vertical' : 'horizontal';
+  const insertsBefore = side === 'left';
   const newGroup: TabGroupConfig = { tabs: [newViewId], activeTabIndex: 0 };
   if (root === group) {
     config.root = {
       direction,
-      views: [group, newGroup],
+      views: insertsBefore ? [newGroup, group] : [group, newGroup],
       splitPoints: [0.5],
     };
     return true;
@@ -148,13 +149,17 @@ export function splitWithView(
   const parents = buildParentMap(root);
   const entry = parents.get(group);
   if (!entry) {
-    config.root = { direction, views: [group, newGroup], splitPoints: [0.5] };
+    config.root = {
+      direction,
+      views: insertsBefore ? [newGroup, group] : [group, newGroup],
+      splitPoints: [0.5],
+    };
     return true;
   }
   const parent = entry.parent;
   if (parent.direction === direction) {
-    // New pane goes after the source pane, splitting its existing share in half.
-    parent.views.splice(entry.index + 1, 0, newGroup);
+    // New pane goes beside the source pane, splitting its existing share in half.
+    parent.views.splice(insertsBefore ? entry.index : entry.index + 1, 0, newGroup);
     const left = parent.splitPoints[entry.index - 1] ?? 0;
     const right = parent.splitPoints[entry.index] ?? 1;
     const mid = Math.round(((left + right) / 2) * 10000) / 10000;
@@ -164,8 +169,53 @@ export function splitWithView(
 
   parent.views[entry.index] = {
     direction,
-    views: [group, newGroup],
+    views: insertsBefore ? [newGroup, group] : [group, newGroup],
     splitPoints: [0.5],
   };
   return true;
+}
+
+export type TabCloseScope = 'left' | 'right' | 'others';
+
+/** Views a tab-menu close action targets, relative to `viewId` in its group. */
+export function closeTargets(
+  tabs: readonly Id[],
+  viewId: Id,
+  scope: TabCloseScope,
+  isPinned: (id: Id) => boolean = () => false,
+): Id[] {
+  const index = tabs.indexOf(viewId);
+  if (index < 0) return [];
+  const targets =
+    scope === 'left'
+      ? tabs.slice(0, index)
+      : scope === 'right'
+        ? tabs.slice(index + 1)
+        : tabs.filter((id) => id !== viewId);
+  return targets.filter((id) => !isPinned(id));
+}
+
+/**
+ * Move pinned tabs to the start of every tab group, preserving order within
+ * pinned and unpinned tabs and keeping each group's active tab selected.
+ * Mutates `config`; returns whether any group changed.
+ */
+export function orderPinnedTabs(config: LayoutConfig, isPinned: (id: Id) => boolean): boolean {
+  let changed = false;
+  const walk = (node: NodeConfig) => {
+    if (isTabGroup(node)) {
+      const pinned = node.tabs.filter((id) => isPinned(id));
+      if (pinned.length === 0 || pinned.length === node.tabs.length) return;
+      const ordered = [...pinned, ...node.tabs.filter((id) => !isPinned(id))];
+      if (ordered.every((id, index) => id === node.tabs[index])) return;
+      const active = node.tabs[node.activeTabIndex];
+      node.tabs = ordered as [Id, ...Id[]];
+      if (active !== undefined) node.activeTabIndex = ordered.indexOf(active);
+      changed = true;
+      return;
+    }
+    for (const child of node.views) walk(child);
+  };
+  if (config.root) walk(config.root);
+  return changed;
 }

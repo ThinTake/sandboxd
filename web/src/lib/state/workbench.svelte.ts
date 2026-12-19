@@ -34,12 +34,15 @@ import {
 import {
   LAYOUT_OPTIONS,
   addView,
+  closeTargets,
   firstActiveViewId,
   firstTabGroup,
   flattenViewIds,
+  orderPinnedTabs,
   sanitizeLayout,
   splitWithView,
   type SplitSide,
+  type TabCloseScope,
 } from '#lib/workspace/layout.js';
 import { newId } from '#lib/workspace/ids.js';
 import { clearAllEditorViewStates, clearEditorViewState } from './editorViewState.js';
@@ -88,8 +91,10 @@ export interface TabView {
   id: string;
   docId: string;
   preview?: boolean;
-  /** Single-click preview tab: replaceable until pinned (double-click/edit). */
+  /** Single-click preview tab: replaceable until promoted (double-click/edit). */
   temporary?: boolean;
+  /** Pinned tab: stays at the start of its group and survives bulk closes. */
+  pinned?: boolean;
 }
 
 export interface RevealRequest {
@@ -139,6 +144,7 @@ class WorkbenchState {
   #saving = new Map<string, Promise<boolean>>();
   #syncingModels = new Set<string>();
   #checkingExternal = false;
+  #pendingCloseRest: string[] = [];
 
   getModel(docId: string): monaco.editor.ITextModel | null {
     return this.#models.get(docId) ?? null;
@@ -194,7 +200,14 @@ class WorkbenchState {
       return {
         render: () => {
           const text = escapeAttr(label());
-          const cls = this.tabViews[viewId]?.temporary ? 'tab-close-btn is-preview' : 'tab-close-btn';
+          const view = this.tabViews[viewId];
+          const cls = [
+            'tab-close-btn',
+            view?.temporary ? 'is-preview' : '',
+            view?.pinned ? 'is-pinned' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
           return (
             `<button type="button" class="${cls}" title="${text}" aria-label="${text}">` +
             '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>' +
@@ -231,6 +244,7 @@ class WorkbenchState {
     // Marks single-click preview tabs so CSS can italicize the tab title
     // (horizon-layout gives tabs no per-view class hook).
     element.classList.toggle('is-preview', !!this.tabViews[viewId]?.temporary);
+    element.classList.toggle('is-pinned', !!this.tabViews[viewId]?.pinned);
   }
 
   #installView(viewId: string, doc: FileDocument) {
@@ -856,13 +870,39 @@ class WorkbenchState {
     }
   }
 
-  /** Pin an unpinned single-click preview tab so it stops being replaceable. */
+  /** Promote an unpinned single-click preview tab so it stops being replaceable. */
   pinView(viewId: string) {
     const view = this.tabViews[viewId];
     if (!view?.temporary) return;
     view.temporary = false;
     const doc = this.docs[view.docId];
     if (doc) this.refreshViews(doc.id);
+  }
+
+  /** Pin/unpin a tab: pinned tabs sit at the left and survive bulk closes. */
+  setPinned(viewId: string, pinned: boolean) {
+    const view = this.tabViews[viewId];
+    if (!view) return;
+    if (pinned) {
+      view.pinned = true;
+      view.temporary = false;
+    } else {
+      if (!view.pinned) return;
+      delete view.pinned;
+    }
+    const doc = this.docs[view.docId];
+    if (doc) this.refreshViews(doc.id);
+    this.normalizePinnedTabs();
+  }
+
+  normalizePinnedTabs() {
+    const candidate = this.#cloneConfig();
+    if (
+      orderPinnedTabs(candidate, (id) => !!this.tabViews[id]?.pinned) &&
+      this.#validate(candidate)
+    ) {
+      this.config = candidate;
+    }
   }
 
   /**
@@ -1019,19 +1059,46 @@ class WorkbenchState {
   }
 
   tryCloseView(viewId: string) {
-    const view = this.tabViews[viewId];
-    if (!view) return;
-    const doc = this.docs[view.docId];
-    const lastView = this.viewsForDoc(view.docId).length <= 1;
-    if (lastView && doc?.kind === 'edit' && doc.dirty) {
-      this.pendingClose = { viewId, docId: view.docId };
-      return;
+    this.tryCloseViews([viewId]);
+  }
+
+  tryCloseViews(viewIds: readonly string[]) {
+    for (let index = 0; index < viewIds.length; index++) {
+      const viewId = viewIds[index];
+      const view = this.tabViews[viewId];
+      if (!view) continue;
+      const doc = this.docs[view.docId];
+      const lastView = this.viewsForDoc(view.docId).length <= 1;
+      if (lastView && doc?.kind === 'edit' && doc.dirty) {
+        this.pendingClose = { viewId, docId: view.docId };
+        this.#pendingCloseRest = viewIds.slice(index + 1);
+        return;
+      }
+      this.forceCloseView(viewId);
     }
-    this.forceCloseView(viewId);
+  }
+
+  closeTabs(viewId: string, scope: TabCloseScope) {
+    const group = findTabGroup(this.config, viewId);
+    if (!group) return;
+    const targets = closeTargets(
+      group.tabs,
+      viewId,
+      scope,
+      (id) => !!this.tabViews[id]?.pinned,
+    );
+    this.tryCloseViews(targets);
   }
 
   cancelPendingClose() {
     this.pendingClose = null;
+    this.#pendingCloseRest = [];
+  }
+
+  #resumePendingClose() {
+    const rest = this.#pendingCloseRest;
+    this.#pendingCloseRest = [];
+    if (rest.length > 0) this.tryCloseViews(rest);
   }
 
   discardPendingClose() {
@@ -1039,6 +1106,7 @@ class WorkbenchState {
     if (!pending) return;
     this.pendingClose = null;
     this.forceCloseView(pending.viewId);
+    this.#resumePendingClose();
   }
 
   async savePendingClose(): Promise<boolean> {
@@ -1050,6 +1118,7 @@ class WorkbenchState {
     if (this.pendingClose?.viewId !== pending.viewId) return true;
     this.pendingClose = null;
     this.forceCloseView(pending.viewId);
+    this.#resumePendingClose();
     return true;
   }
 
@@ -1087,7 +1156,10 @@ class WorkbenchState {
       this.focusedViewId =
         neighbor && this.tabViews[neighbor] ? neighbor : firstActiveViewId(this.config);
     }
-    if (this.pendingClose?.viewId === viewId) this.pendingClose = null;
+    if (this.pendingClose?.viewId === viewId) {
+      this.pendingClose = null;
+      this.#pendingCloseRest = [];
+    }
   }
 
   closeDocsUnder(path: string, isDir: boolean) {
@@ -1180,11 +1252,13 @@ class WorkbenchState {
       if (!v || typeof v.id !== 'string' || typeof v.docId !== 'string') continue;
       const doc = this.docs[docIdMap.get(v.docId) ?? ''];
       if (!doc || !v.id || this.tabViews[v.id]) continue;
+      const pinned = v.pinned === true;
       this.tabViews[v.id] = {
         id: v.id,
         docId: doc.id,
         ...(v.preview ? { preview: true } : {}),
-        ...(v.temporary && !v.preview ? { temporary: true } : {}),
+        ...(v.temporary && !v.preview && !pinned ? { temporary: true } : {}),
+        ...(pinned ? { pinned: true } : {}),
       };
       this.#installView(v.id, doc);
     }
@@ -1206,6 +1280,7 @@ class WorkbenchState {
         candidate.root = { tabs: missing as [Id, ...Id[]], activeTabIndex: missing.length - 1 };
       }
     }
+    orderPinnedTabs(candidate, (id) => !!this.tabViews[id]?.pinned);
     if (!this.#validate(candidate)) {
       candidate = viewIds.length
         ? { root: { tabs: [...viewIds] as [Id, ...Id[]], activeTabIndex: 0 } }
@@ -1247,6 +1322,7 @@ class WorkbenchState {
           docId: v.docId,
           ...(v.preview ? { preview: true } : {}),
           ...(v.temporary && !v.preview ? { temporary: true } : {}),
+          ...(v.pinned ? { pinned: true } : {}),
         })),
       activeViewId:
         this.focusedViewId && !gitDiffViews.has(this.focusedViewId) ? this.focusedViewId : null,
@@ -1274,6 +1350,7 @@ class WorkbenchState {
     this.focusedViewId = null;
     this.reveals = {};
     this.pendingClose = null;
+    this.#pendingCloseRest = [];
     this.restored = false;
   }
 }
