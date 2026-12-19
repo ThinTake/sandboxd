@@ -229,9 +229,8 @@
 </script>
 
 <div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
-  <TopBar />
-
   {#if isMobile.current}
+    <TopBar />
     <div class="relative flex min-h-0 flex-1 overflow-hidden">
       <div class="min-h-0 min-w-0 flex-1">
         <EditorArea />
