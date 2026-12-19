@@ -1,3 +1,4 @@
 # Shell scripts run inside the Linux image; CRLF breaks them there
 # (bad interpreter "/bin/sh\r"), even when checked out on Windows.
 *.sh text eol=lf
+setup/*.list text eol=lf

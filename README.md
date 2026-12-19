@@ -95,14 +95,44 @@ Notable knobs: listen address (`:8080`), workspace directory (`/workspace`),
 and disabling tool groups you don't need (e.g.
 `SANDBOX_TOOLS_SHELL_ENABLED=false`).
 
+## Persist your environment
+
+Runtime `apt` installs and user-level setup are lost when the container is
+rebuilt. Two files in `./setup/` (mounted read-only at `/etc/sandboxd/setup/`)
+restore them on start:
+
+- `setup/packages.list` — APT packages, one per line. Root installs missing
+  packages on every fresh container; a plain restart skips already-installed
+  ones.
+- `setup/bootstrap.sh` — runs once as `agent` on the first boot with fresh
+  `/workspace` and `/home/agent` volumes. Use it to clone/pull repos,
+  install toolchains (`install-node`, `install-go`, etc.), and restore
+  pip/npm/uv packages. After it exits successfully, the entrypoint writes
+  `~/.config/sandboxd/bootstrap.done`; later container rebuilds skip it.
+
+After editing `bootstrap.sh`, re-run it with:
+
+```bash
+rm -f ~/.config/sandboxd/bootstrap.done
+bash /etc/sandboxd/setup/bootstrap.sh && mkdir -p ~/.config/sandboxd && touch ~/.config/sandboxd/bootstrap.done
+```
+
+Setup errors are logged (`docker logs sandboxd`); `sandboxd` still starts, and
+a failed bootstrap retries on the next container start. On a new machine,
+clone the repo and recreate `.env` — `./setup/` comes with the checkout.
+Private git repos need credentials available inside the container first.
+
 ## Security notes
 
 - The port is bound to loopback by default. Plain HTTP is used, so only
   expose it deliberately (tunnel above) and with a long, random API key.
-- The agent runs as a non-root user inside Docker, with no host bind mounts
-  and no Docker socket by default. Sudo is limited to `apt` and stays locked
-  unless you set `SANDBOX_AGENT_PASSWORD` at build time. Successful sudo auth
-  is cached per TTY for 15 minutes, so a web terminal can reuse it briefly.
+- The agent runs as a non-root user inside Docker, with no writable host bind
+  mounts and no Docker socket by default. The read-only `./setup` mount is
+  host-controlled: root only parses package names from `packages.list`;
+  `bootstrap.sh` runs unprivileged as `agent`. Sudo is limited to `apt` and
+  stays locked unless you set `SANDBOX_AGENT_PASSWORD` at build time.
+  Successful sudo auth is cached per TTY for 15 minutes, so a web terminal
+  can reuse it briefly.
 - Treat the API key like a root password for the sandbox. Rotate it by
   restarting with a new value.
 

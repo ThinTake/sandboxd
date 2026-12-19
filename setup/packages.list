@@ -1,0 +1,10 @@
+# APT packages installed when a fresh container starts (one package per line).
+# They live in the container layer, so they reinstall after a rebuild/recreate
+# and are not baked into the image. Add packages here instead of only running
+# `sudo apt install` in a terminal.
+#
+# Examples:
+# vim
+# tmux
+# graphviz
+# postgresql-client

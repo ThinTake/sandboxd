@@ -39,6 +39,9 @@ services:
       # Example config (edit it — or point the left side at your own file,
       # e.g. ./my-config.yaml). Applied on next `docker compose up -d`.
       - ./config.example.yaml:/etc/sandboxd/config.yaml:ro
+      # Host-controlled setup, read-only: packages.list installs APT packages
+      # on every fresh container; bootstrap.sh runs once per fresh volume.
+      - ./setup:/etc/sandboxd/setup:ro
       # Workspace persists across `docker compose down` (named volume).
       - sandboxd-workspace:/workspace
       # Home persists too: git credentials (~/.git-credentials), SSH keys,

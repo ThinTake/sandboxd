@@ -101,6 +101,12 @@ RUN if [ -n "$AGENT_PASSWORD" ]; then \
 COPY docker/sudoers-agent /etc/sudoers.d/agent
 RUN chmod 0440 /etc/sudoers.d/agent && /usr/sbin/visudo -cf /etc/sudoers.d/agent
 
+# Root startup wrapper: installs packages from the read-only setup mount, runs
+# the one-time user bootstrap, then drops to the agent user for sandboxd.
+COPY docker/entrypoint.sh /usr/local/bin/sandboxd-entrypoint
+RUN chown root:root /usr/local/bin/sandboxd-entrypoint \
+    && chmod 0755 /usr/local/bin/sandboxd-entrypoint
+
 # Daemon binary owned by root:root 0755 so the agent user cannot overwrite
 # or tamper with it.
 COPY --from=go-builder /out/sandboxd /usr/local/bin/sandboxd
@@ -130,6 +136,8 @@ USER agent
 # across container recreation. The file is plaintext — prefer SSH keys or
 # scoped tokens, and delete the file to forget credentials.
 RUN git config --global credential.helper store
+# The entrypoint starts as root to run setup, then drops back to agent.
+USER root
 WORKDIR /workspace
 EXPOSE 8080
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/sandboxd"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/sandboxd-entrypoint"]
