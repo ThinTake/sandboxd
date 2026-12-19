@@ -141,6 +141,8 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 	mount("POST /api/v1/files/upload", a.handleFileUpload)
 	mount("POST /api/v1/files/rename", a.handleFileRename)
 	mount("POST /api/v1/files/copy", a.handleFileCopy)
+	mount("POST /api/v1/files/compress", a.handleFileCompress)
+	mount("POST /api/v1/files/extract", a.handleFileExtract)
 	mount("DELETE /api/v1/files", a.handleFileDelete)
 
 	mount("GET /api/v1/git/status", a.handleGitStatus)
@@ -170,6 +172,7 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 	mount("PUT /api/v1/workspace", a.handleWorkspacePut)
 	mount("GET /api/v1/workspace/state", a.handleWorkspaceStateGet)
 	mount("PUT /api/v1/workspace/state", a.handleWorkspaceStatePut)
+	mount("GET /api/v1/workspace/browse", a.handleWorkspaceBrowse)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

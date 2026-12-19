@@ -266,6 +266,20 @@ export function deleteFile(path: string, recursive = false): Promise<unknown> {
   return request(`/api/v1/files${q}`, { method: 'DELETE' });
 }
 
+export interface ArchiveResult {
+  path: string;
+}
+
+/** POST /api/v1/files/compress - create a sibling ZIP archive of a file/folder. */
+export function compressPath(path: string): Promise<ArchiveResult> {
+  return request<ArchiveResult>('/api/v1/files/compress', jsonInit('POST', { path }));
+}
+
+/** POST /api/v1/files/extract - extract an archive into a sibling folder. */
+export function extractArchive(path: string): Promise<ArchiveResult> {
+  return request<ArchiveResult>('/api/v1/files/extract', jsonInit('POST', { path }));
+}
+
 // --- Git ------------------------------------------------------------------
 
 export interface GitFileStatus {
@@ -554,6 +568,23 @@ export interface WorkspaceStateResponse {
   persistent: boolean;
 }
 
+export interface DirectoryItem {
+  name: string;
+  path: string;
+}
+
+export interface DirectoryShortcut {
+  label: string;
+  path: string;
+}
+
+export interface DirectoryListing {
+  path: string;
+  parent?: string;
+  directories: DirectoryItem[];
+  shortcuts: DirectoryShortcut[];
+}
+
 /** GET /api/v1/workspace - active web UI workspace directory. */
 export function getWorkspace(): Promise<WorkspaceInfo> {
   return request<WorkspaceInfo>('/api/v1/workspace');
@@ -567,6 +598,12 @@ export function updateWorkspace(workspaceDir: string): Promise<WorkspaceInfo> {
 /** GET /api/v1/workspace/state - saved editor snapshot for the active workspace. */
 export function getWorkspaceState(): Promise<WorkspaceStateResponse> {
   return request<WorkspaceStateResponse>('/api/v1/workspace/state');
+}
+
+/** GET /api/v1/workspace/browse - list folders allowed for workspace switching. */
+export function browseWorkspaceDirs(path = ''): Promise<DirectoryListing> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : '';
+  return request<DirectoryListing>(`/api/v1/workspace/browse${query}`);
 }
 
 /** PUT /api/v1/workspace/state - save the editor snapshot for the active workspace. */

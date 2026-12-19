@@ -269,6 +269,106 @@ type workspaceStateResponse struct {
 	Persistent   bool            `json:"persistent"`
 }
 
+// DirectoryItem is one folder in the workspace directory picker.
+type DirectoryItem struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// DirectoryShortcut is a quick location in the workspace directory picker.
+type DirectoryShortcut struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+}
+
+// DirectoryListing is the response for browsing folders in the workspace picker.
+type DirectoryListing struct {
+	Path        string              `json:"path"`
+	Parent      string              `json:"parent,omitempty"`
+	Directories []DirectoryItem     `json:"directories"`
+	Shortcuts   []DirectoryShortcut `json:"shortcuts"`
+}
+
+// BrowseDirs lists the subdirectories of a directory allowed for workspace
+// switching. Empty input starts at the active workspace directory.
+func (s *WorkspaceStore) BrowseDirs(input string) (DirectoryListing, error) {
+	if s == nil {
+		return DirectoryListing{}, errors.New("workspace store is nil")
+	}
+	if strings.TrimSpace(input) == "" {
+		input = s.Dir()
+	}
+	dir, err := s.resolveDir(input)
+	if err != nil {
+		return DirectoryListing{}, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return DirectoryListing{}, err
+	}
+	listing := DirectoryListing{
+		Path:        dir,
+		Directories: make([]DirectoryItem, 0),
+		Shortcuts:   make([]DirectoryShortcut, 0),
+	}
+	for _, entry := range entries {
+		child := filepath.Join(dir, entry.Name())
+		if entry.Type()&os.ModeSymlink != 0 {
+			target, statErr := os.Stat(child)
+			if statErr != nil || !target.IsDir() {
+				continue
+			}
+		} else if !entry.IsDir() {
+			continue
+		}
+		resolved, resolveErr := s.resolveDir(child)
+		if resolveErr != nil {
+			continue
+		}
+		listing.Directories = append(listing.Directories, DirectoryItem{Name: entry.Name(), Path: resolved})
+	}
+	if parent := filepath.Dir(dir); parent != dir {
+		if resolved, resolveErr := s.resolveDir(parent); resolveErr == nil {
+			listing.Parent = resolved
+		}
+	}
+	seen := make(map[string]bool)
+	addShortcut := func(label, candidate string) {
+		if candidate == "" {
+			return
+		}
+		resolved, resolveErr := s.resolveDir(candidate)
+		if resolveErr != nil || seen[resolved] {
+			return
+		}
+		seen[resolved] = true
+		listing.Shortcuts = append(listing.Shortcuts, DirectoryShortcut{Label: label, Path: resolved})
+	}
+	addShortcut("Workspace", s.defaultDir)
+	if home, homeErr := os.UserHomeDir(); homeErr == nil {
+		addShortcut("Home", home)
+	}
+	root := string(os.PathSeparator)
+	if volume := filepath.VolumeName(dir); volume != "" {
+		root = volume + string(os.PathSeparator)
+	}
+	addShortcut("Root", root)
+	return listing, nil
+}
+
+func (a *API) handleWorkspaceBrowse(w http.ResponseWriter, r *http.Request) {
+	if a.workspace == nil {
+		writeError(w, http.StatusServiceUnavailable, "workspace switching is unavailable")
+		return
+	}
+	listing, err := a.workspace.BrowseDirs(r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, listing)
+}
+
 func (a *API) handleWorkspaceGet(w http.ResponseWriter, _ *http.Request) {
 	if a.workspace == nil {
 		writeError(w, http.StatusServiceUnavailable, "workspace switching is unavailable")

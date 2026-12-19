@@ -18,11 +18,13 @@
   import CopyIcon from '@lucide/svelte/icons/copy';
   import DownloadIcon from '@lucide/svelte/icons/download';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
+  import FileArchiveIcon from '@lucide/svelte/icons/file-archive';
   import FileIcon from '@lucide/svelte/icons/file';
   import FilePlusIcon from '@lucide/svelte/icons/file-plus';
   import FolderIcon from '@lucide/svelte/icons/folder';
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
   import FolderPlusIcon from '@lucide/svelte/icons/folder-plus';
+  import PackageOpenIcon from '@lucide/svelte/icons/package-open';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import ScissorsIcon from '@lucide/svelte/icons/scissors';
@@ -31,9 +33,11 @@
   import UploadIcon from '@lucide/svelte/icons/upload';
   import XIcon from '@lucide/svelte/icons/x';
   import {
+    compressPath,
     copyFile,
     deleteFile,
     downloadFile,
+    extractArchive,
     joinPath,
     listFiles,
     mkdir,
@@ -44,6 +48,7 @@
     type FileEntry,
   } from '#lib/api.js';
   import {
+    archiveKind,
     baseName,
     collectExpandedPaths,
     formatSize,
@@ -559,6 +564,46 @@
       URL.revokeObjectURL(url);
     } catch (err) {
       treeError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function compressEntry(entry: FileEntry) {
+    if (busy) return;
+    busy = true;
+    treeError = '';
+    try {
+      const result = await compressPath(entry.path);
+      await refreshAll();
+      activePath = result.path;
+      selected.clear();
+      selected.add(result.path);
+      anchor = result.path;
+      toast.success(`Created ${baseName(result.path)}`);
+    } catch (err) {
+      treeError = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function extractEntry(entry: FileEntry) {
+    if (busy) return;
+    busy = true;
+    treeError = '';
+    try {
+      const result = await extractArchive(entry.path);
+      await refreshAll();
+      expanded = { ...expanded, [result.path]: true };
+      await loadDir(result.path);
+      activePath = result.path;
+      selected.clear();
+      selected.add(result.path);
+      anchor = result.path;
+      toast.success(`Extracted to ${baseName(result.path)}`);
+    } catch (err) {
+      treeError = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
     }
   }
 
@@ -1408,6 +1453,19 @@
             <ContextMenu.Item onSelect={() => void downloadEntry(entry)}>
               <DownloadIcon />
               Download
+            </ContextMenu.Item>
+          {/if}
+        </ContextMenu.Group>
+        <ContextMenu.Separator />
+        <ContextMenu.Group>
+          <ContextMenu.Item disabled={busy} onSelect={() => void compressEntry(entry)}>
+            <FileArchiveIcon />
+            Compress to ZIP
+          </ContextMenu.Item>
+          {#if !entry.is_dir && archiveKind(entry.path)}
+            <ContextMenu.Item disabled={busy} onSelect={() => void extractEntry(entry)}>
+              <PackageOpenIcon />
+              Extract
             </ContextMenu.Item>
           {/if}
         </ContextMenu.Group>

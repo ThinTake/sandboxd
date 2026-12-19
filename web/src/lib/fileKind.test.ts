@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  archiveKind,
   baseName,
   classifyFile,
   collectExpandedPaths,
@@ -234,6 +235,25 @@ describe('isMarkdownPath', () => {
     assert.equal(isMarkdownPath('/workspace/docs/guide.MARKDOWN'), true);
     assert.equal(isMarkdownPath('/workspace/notes.txt'), false);
     assert.equal(isMarkdownPath('/workspace/md'), false);
+  });
+});
+
+describe('archiveKind', () => {
+  it('recognizes extractible archive extensions case-insensitively', () => {
+    assert.equal(archiveKind('/workspace/bundle.zip'), 'zip');
+    assert.equal(archiveKind('C:\\workspace\\DATA.ZIP'), 'zip');
+    assert.equal(archiveKind('/workspace/src.tar'), 'tar');
+    assert.equal(archiveKind('/workspace/src.tar.gz'), 'tar.gz');
+    assert.equal(archiveKind('/workspace/src.TGZ'), 'tar.gz');
+    assert.equal(archiveKind('/workspace/src.tar.bz2'), 'tar.bz2');
+    assert.equal(archiveKind('/workspace/src.tbz2'), 'tar.bz2');
+  });
+
+  it('ignores non-archives and extensionless names', () => {
+    assert.equal(archiveKind('/workspace/notes.txt'), null);
+    assert.equal(archiveKind('/workspace/folder.zip/file.txt'), null);
+    assert.equal(archiveKind('/workspace/zip'), null);
+    assert.equal(archiveKind('/workspace/archive.gz'), null);
   });
 });
 

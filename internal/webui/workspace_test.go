@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -262,6 +263,99 @@ func TestWorkspaceStateValidationAndErrors(t *testing.T) {
 	}
 	if resp := env.request(t, http.MethodGet, "/api/v1/workspace/state", nil, "", true); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("nil-store GET state status = %d, want 503", resp.StatusCode)
+	}
+}
+
+func TestWorkspaceBrowseDirsValidation(t *testing.T) {
+	initial := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(initial, "beta", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(initial, "alpha"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspaceFile(t, filepath.Join(initial, "file.txt"), "x")
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "outside-child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewWorkspaceStore(initial, "", false)
+	server := newWorkspaceTestServer(t, initial, store, false)
+
+	resp := settingsRequest(t, server, http.MethodGet, "/api/v1/workspace/browse", "", true)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("browse root status = %d: %s", resp.StatusCode, body)
+	}
+	listing := decodeResponse[DirectoryListing](t, resp)
+	if listing.Path != store.Dir() {
+		t.Fatalf("browse path = %q, want %q", listing.Path, store.Dir())
+	}
+	if listing.Parent != "" {
+		t.Fatalf("browse parent = %q, want empty when outside workspace is blocked", listing.Parent)
+	}
+	var names []string
+	for _, dir := range listing.Directories {
+		names = append(names, dir.Name)
+	}
+	if strings.Join(names, ",") != "alpha,beta" {
+		t.Fatalf("browse directories = %v, want alpha,beta", names)
+	}
+	if len(listing.Shortcuts) != 1 || listing.Shortcuts[0].Label != "Workspace" || listing.Shortcuts[0].Path != store.Dir() {
+		t.Fatalf("browse shortcuts = %+v, want only Workspace", listing.Shortcuts)
+	}
+
+	resp = settingsRequest(t, server, http.MethodGet,
+		"/api/v1/workspace/browse?path="+url.QueryEscape(filepath.Join(initial, "beta")), "", true)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("browse beta status = %d: %s", resp.StatusCode, body)
+	}
+	listing = decodeResponse[DirectoryListing](t, resp)
+	if listing.Parent != store.Dir() {
+		t.Fatalf("browse beta parent = %q, want %q", listing.Parent, store.Dir())
+	}
+	if len(listing.Directories) != 1 || listing.Directories[0].Name != "nested" {
+		t.Fatalf("browse beta directories = %+v, want nested", listing.Directories)
+	}
+
+	for _, path := range []string{outside, filepath.Join(initial, "missing"), filepath.Join(initial, "file.txt")} {
+		resp = settingsRequest(t, server, http.MethodGet,
+			"/api/v1/workspace/browse?path="+url.QueryEscape(path), "", true)
+		if resp.StatusCode != http.StatusBadRequest {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("browse %q status = %d: %s, want 400", path, resp.StatusCode, body)
+		}
+	}
+	if resp := settingsRequest(t, server, http.MethodGet, "/api/v1/workspace/browse", "", false); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated browse status = %d, want 401", resp.StatusCode)
+	}
+
+	// External paths allowed: browsing outside the initial workspace works and
+	// exposes the parent plus root/home shortcuts.
+	externalStore := NewWorkspaceStore(initial, "", true)
+	externalServer := newWorkspaceTestServer(t, initial, externalStore, true)
+	resp = settingsRequest(t, externalServer, http.MethodGet,
+		"/api/v1/workspace/browse?path="+url.QueryEscape(outside), "", true)
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("external browse status = %d: %s", resp.StatusCode, body)
+	}
+	listing = decodeResponse[DirectoryListing](t, resp)
+	if listing.Path != outside || listing.Parent == "" {
+		t.Fatalf("external browse = %+v, want path and parent", listing)
+	}
+	if len(listing.Directories) != 1 || listing.Directories[0].Name != "outside-child" {
+		t.Fatalf("external browse directories = %+v, want outside-child", listing.Directories)
+	}
+	if len(listing.Shortcuts) < 2 {
+		t.Fatalf("external browse shortcuts = %+v, want Workspace plus root/home", listing.Shortcuts)
+	}
+
+	env := newTestEnv(t, 1, false)
+	if resp := env.request(t, http.MethodGet, "/api/v1/workspace/browse", nil, "", true); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("nil-store browse status = %d, want 503", resp.StatusCode)
 	}
 }
 

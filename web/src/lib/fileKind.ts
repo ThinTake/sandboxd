@@ -54,6 +54,26 @@ export function isMarkdownPath(path: string): boolean {
   return ext === 'md' || ext === 'markdown';
 }
 
+export type ArchiveKind = 'zip' | 'tar' | 'tar.gz' | 'tar.bz2';
+
+const ARCHIVE_SUFFIXES: Array<[suffix: string, kind: ArchiveKind]> = [
+  ['.tar.gz', 'tar.gz'],
+  ['.tar.bz2', 'tar.bz2'],
+  ['.tgz', 'tar.gz'],
+  ['.tbz2', 'tar.bz2'],
+  ['.tar', 'tar'],
+  ['.zip', 'zip'],
+];
+
+/** Archive format recognized by the extract action, or null for other files. */
+export function archiveKind(path: string): ArchiveKind | null {
+  const name = baseName(path).toLowerCase();
+  for (const [suffix, kind] of ARCHIVE_SUFFIXES) {
+    if (name.endsWith(suffix)) return kind;
+  }
+  return null;
+}
+
 export function classifyFile(path: string, binary: boolean): FileKind {
   const ext = extensionOf(path);
   if (IMAGE_EXTENSIONS.has(ext)) return 'preview-image';
