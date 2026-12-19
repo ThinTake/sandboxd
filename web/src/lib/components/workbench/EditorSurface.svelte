@@ -34,6 +34,7 @@
     getEditorViewState,
     setEditorViewState,
   } from '#lib/state/editorViewState.js';
+  import { preferences } from '#lib/state/preferences.svelte.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
 
   globalThis.MonacoEnvironment = {
@@ -56,6 +57,7 @@
       automaticLayout: true,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
+      wordWrap: preferences.wordWrap ? 'on' : 'off',
       fontSize: 13,
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace",
       padding: { top: 8 },
@@ -88,6 +90,11 @@
       ed.dispose();
     }
     editor = null;
+  });
+
+  $effect(() => {
+    const wordWrap = preferences.wordWrap ? 'on' : 'off';
+    editor?.updateOptions({ wordWrap });
   });
 
   $effect(() => {

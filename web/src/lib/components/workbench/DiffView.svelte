@@ -2,6 +2,8 @@
   import { onDestroy, onMount } from 'svelte';
   import * as monaco from 'monaco-editor/editor/editor.api';
   import { languageForPath } from '#lib/fileKind.js';
+  import { preferences } from '#lib/state/preferences.svelte.js';
+  import { isMobile } from '#lib/state/viewport.svelte.js';
 
   let {
     viewId,
@@ -38,6 +40,10 @@
       originalEditable: false,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
+      wordWrap: preferences.wordWrap ? 'on' : 'off',
+      diffWordWrap: 'inherit',
+      renderSideBySide: !isMobile.current,
+      useInlineViewWhenSpaceIsLimited: true,
       fontSize: 13,
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace",
       padding: { top: 8 },
@@ -55,6 +61,16 @@
     if (!ed || !originalModel || !modifiedModel) return;
     if (originalModel.getValue() !== nextOriginal) originalModel.setValue(nextOriginal);
     if (modifiedModel.getValue() !== nextModified) modifiedModel.setValue(nextModified);
+  });
+
+  $effect(() => {
+    const ed = diffEditor;
+    if (!ed) return;
+    ed.updateOptions({
+      wordWrap: preferences.wordWrap ? 'on' : 'off',
+      diffWordWrap: 'inherit',
+      renderSideBySide: !isMobile.current,
+    });
   });
 
   onDestroy(() => {

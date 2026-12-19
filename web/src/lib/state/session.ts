@@ -1,5 +1,6 @@
 import { auth } from './auth.svelte.js';
 import { clearPersisted } from './persistence.js';
+import { preferences } from './preferences.svelte.js';
 import { settings } from './settings.svelte.js';
 import { terminals } from './terminals.svelte.js';
 import { ui } from './ui.svelte.js';
@@ -20,5 +21,6 @@ export async function signOutAndReset(): Promise<void> {
   terminals.reset();
   workbench.reset();
   settings.reset();
+  preferences.reset();
   ui.reset();
 }

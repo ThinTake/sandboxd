@@ -508,6 +508,30 @@ export function updateShellPathSettings(extraPathDirs: string[]): Promise<ShellP
   );
 }
 
+// --- Web UI preferences ---------------------------------------------------
+
+export type MarkdownOpenMode = 'edit' | 'preview';
+
+/** Response of GET/PUT /api/v1/settings/preferences. */
+export interface WebPreferences {
+  word_wrap: boolean;
+  markdown_open_mode: MarkdownOpenMode;
+  persistent: boolean;
+}
+
+/** GET /api/v1/settings/preferences - persisted web UI preferences. */
+export function getWebPreferences(): Promise<WebPreferences> {
+  return request<WebPreferences>('/api/v1/settings/preferences');
+}
+
+/** PUT /api/v1/settings/preferences with the full preference set. */
+export function updateWebPreferences(input: {
+  word_wrap: boolean;
+  markdown_open_mode: MarkdownOpenMode;
+}): Promise<WebPreferences> {
+  return request<WebPreferences>('/api/v1/settings/preferences', jsonInit('PUT', input));
+}
+
 /** Join a directory path (OS-style, as returned by the API) with a name. */
 export function joinPath(dir: string, name: string): string {
   if (dir.endsWith('/') || dir.endsWith('\\')) return dir + name;

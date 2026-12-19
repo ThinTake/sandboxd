@@ -65,7 +65,7 @@
 
 <div class="flex h-full min-h-0 flex-col overflow-hidden border-t border-border/70 bg-[#111111]">
   <div
-    class="flex h-9 shrink-0 items-center gap-1 border-b border-border/70 bg-card/70 px-1.5"
+    class="flex h-10 shrink-0 items-center gap-1 border-b border-border/70 bg-card/70 px-1.5 md:h-9"
   >
     <div
       class="hidden shrink-0 items-center gap-1.5 px-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground sm:flex"
@@ -82,7 +82,7 @@
       {#each terminals.sessions as session (session.id)}
         {@const active = terminals.activeId === session.id}
         <div
-          class="group flex h-7 max-w-56 shrink-0 items-center rounded-md border text-xs transition-colors {active
+          class="group flex h-8 max-w-56 shrink-0 items-center rounded-md border text-xs transition-colors md:h-7 {active
             ? 'border-border bg-background text-foreground shadow-sm'
             : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'}"
         >
@@ -126,7 +126,7 @@
           {/if}
           <button
             type="button"
-            class="mr-1 flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 hover:bg-muted hover:text-foreground hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            class="mr-1 flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 hover:bg-muted hover:text-foreground hover:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:size-5"
             aria-label="Close terminal {session.title}"
             title={session.status === 'running' ? 'Kill and close terminal' : 'Close terminal tab'}
             onclick={() => requestClose(session)}
@@ -141,6 +141,7 @@
       <Button
         size="icon-xs"
         variant="ghost"
+        class="size-8 md:size-6"
         aria-label="New terminal"
         title="New terminal"
         onclick={() => void createTerminal()}
@@ -150,6 +151,7 @@
       <Button
         size="icon-xs"
         variant="ghost"
+        class="size-8 md:size-6"
         aria-label="Collapse terminal panel"
         title="Collapse terminal panel (Ctrl+`)"
         onclick={() => ui.setTerminalPanelOpen(false)}

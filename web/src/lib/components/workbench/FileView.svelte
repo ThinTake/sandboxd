@@ -75,7 +75,7 @@
     data-view-id={viewId}
   >
     <div
-      class="flex h-8 shrink-0 items-center gap-2 border-b border-border/70 bg-background px-2.5 text-xs"
+      class="flex h-10 shrink-0 items-center gap-1.5 border-b border-border/70 bg-background px-2 text-xs md:h-8 md:gap-2 md:px-2.5"
     >
       <span
         class="min-w-0 flex-1 truncate font-medium text-foreground"
@@ -84,7 +84,10 @@
         {doc.kind === 'git-diff' ? (doc.diff?.relPath ?? doc.path) : doc.path}
       </span>
       {#if isPreviewTab}
-        <Badge variant="secondary" class="shrink-0 px-1.5 py-0 text-[10px] font-normal">
+        <Badge
+          variant="secondary"
+          class="hidden shrink-0 px-1.5 py-0 text-[10px] font-normal sm:inline-flex"
+        >
           Markdown Preview
         </Badge>
       {:else}
@@ -92,7 +95,7 @@
           {kindLabel(doc)}
         </Badge>
       {/if}
-      <div class="flex shrink-0 items-center gap-1">
+      <div class="flex shrink-0 items-center gap-0.5 md:gap-1">
         {#if isPreviewTab}
           {#if doc.dirty}
             <span class="hidden text-[11px] text-muted-foreground sm:inline">Unsaved changes</span>
@@ -100,11 +103,13 @@
           <Button
             size="xs"
             variant="secondary"
+            class="h-7 px-2 md:h-6"
+            aria-label="Open this document in the editor"
             title="Open this document in the editor"
             onclick={() => workbench.openEditorView(viewId)}
           >
             <SquarePenIcon data-icon="inline-start" />
-            Edit
+            <span class="hidden md:inline">Edit</span>
           </Button>
         {:else if doc.kind === 'edit' && doc.status === 'ready'}
           {#if doc.dirty && !doc.saving}
@@ -113,6 +118,9 @@
           <Button
             size="xs"
             variant="secondary"
+            class="h-7 px-2 md:h-6"
+            aria-label="Save"
+            title="Save"
             disabled={!doc.dirty || doc.saving}
             onclick={() => void workbench.saveDocument(doc.id)}
           >
@@ -121,22 +129,25 @@
             {:else}
               <SaveIcon data-icon="inline-start" />
             {/if}
-            Save
+            <span class="hidden md:inline">Save</span>
           </Button>
           {#if markdownFile}
             <Button
               size="xs"
               variant="outline"
+              class="h-7 px-2 md:h-6"
+              aria-label="Show rendered Markdown preview in a split tab"
               title="Show rendered Markdown preview in a split tab"
               onclick={() => workbench.openMarkdownPreview(viewId)}
             >
               <EyeIcon data-icon="inline-start" />
-              Preview
+              <span class="hidden md:inline">Preview</span>
             </Button>
           {/if}
           <Button
             size="icon-xs"
             variant="ghost"
+            class="size-7 md:size-6"
             aria-label="Find and replace in file"
             title="Find and replace (Ctrl+F / Ctrl+H)"
             onclick={() => openEditorFind(viewId, true)}
@@ -148,6 +159,7 @@
           <Button
             size="icon-xs"
             variant="ghost"
+            class="size-7 md:size-6"
             aria-label="Refresh diff"
             title="Refresh diff"
             disabled={doc.status === 'loading'}
@@ -159,6 +171,7 @@
           <Button
             size="icon-xs"
             variant="ghost"
+            class="size-7 md:size-6"
             aria-label="Download {doc.name}"
             title="Download"
             disabled={downloading}

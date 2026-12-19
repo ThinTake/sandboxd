@@ -252,6 +252,30 @@
   scrollbar-color: color-mix(in oklch, var(--foreground) 18%, transparent) transparent;
 }
 
+/* Mobile: larger touch targets for tabs and close buttons. */
+@media (max-width: 767px) {
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+  button,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+  .editor-area .horizon-layout-tabgroup__tab-bar {
+    min-height: 40px;
+  }
+  .editor-area .horizon-layout-tabgroup__tab {
+    min-height: 40px;
+    max-width: 10rem;
+    padding: 0 0.5rem;
+  }
+  .tab-close-btn {
+    width: 26px;
+    height: 26px;
+  }
+}
+
 /* xterm cursor/focus polish inside the terminal host. */
 .xterm .xterm-viewport {
   background-color: transparent !important;

@@ -6,6 +6,7 @@
   import { Textarea } from '#lib/components/ui/textarea/index.js';
   import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
   import SaveIcon from '@lucide/svelte/icons/save';
+  import { preferences } from '#lib/state/preferences.svelte.js';
   import { settings } from '#lib/state/settings.svelte.js';
   import ToolchainSection from './ToolchainSection.svelte';
 
@@ -16,6 +17,7 @@
     if (active && !loadAttempted) {
       loadAttempted = true;
       if (!settings.loaded) void settings.load();
+      if (!preferences.loaded) void preferences.load();
     }
   });
 
@@ -26,84 +28,187 @@
 
 <div class="flex h-full min-h-0 flex-col">
   <div class="shrink-0 border-b border-border/70 px-3 py-2">
-    <h2 class="text-xs font-medium">Agent shell PATH</h2>
-    <p class="mt-0.5 text-[11px] text-muted-foreground">Extra directories for agent commands and new terminals</p>
+    <h2 class="text-xs font-medium">Settings</h2>
+    <p class="mt-0.5 text-[11px] text-muted-foreground">
+      Web UI preferences and agent environment
+    </p>
   </div>
 
   <div class="min-h-0 flex-1 overflow-y-auto p-3">
-    {#if settings.loading && !settings.loaded}
-      <div class="flex items-center gap-2 py-4 text-xs text-muted-foreground">
-        <Spinner />
-        Loading settings…
+    <section aria-labelledby="web-ui-preferences-heading">
+      <div class="flex items-center gap-2">
+        <h3 id="web-ui-preferences-heading" class="text-xs font-medium">Web UI preferences</h3>
+        {#if preferences.saving}
+          <Spinner class="size-3.5" />
+        {/if}
       </div>
-    {:else if settings.error && !settings.text && !settings.savedText && !settings.effectivePath}
-      <Alert variant="destructive">
-        <AlertTitle>Could not load settings</AlertTitle>
-        <AlertDescription>
-          <p class="break-words">{settings.error}</p>
-          <Button size="xs" variant="outline" class="mt-2" onclick={() => void settings.load()}>
-            <RotateCcwIcon data-icon="inline-start" />
-            Retry
-          </Button>
-        </AlertDescription>
-      </Alert>
-    {:else}
-      <Field.FieldGroup>
-        <Field.Field>
-          <Field.FieldLabel for="shell-path-dirs">Extra PATH directories</Field.FieldLabel>
-          <Textarea
-            id="shell-path-dirs"
-            rows={6}
-            spellcheck="false"
-            class="min-h-28 font-mono text-xs leading-relaxed"
-            placeholder={'/home/agent/j2v-v0.1.17-linux-x64\n/opt/another-bin'}
-            aria-describedby="shell-path-hint"
-            bind:value={settings.text}
-            oninput={onInput}
-          />
-          <Field.FieldDescription id="shell-path-hint">
-            One directory per line, or comma-separated. Absolute paths; <code>~</code> expands to
-            the agent's home. Prepended to <code>PATH</code> for agent shell commands,
-            <code>code_run</code>, and new terminals. Applies to the next command immediately.
-          </Field.FieldDescription>
-        </Field.Field>
-      </Field.FieldGroup>
+      <p class="mt-0.5 text-[11px] text-muted-foreground">
+        {preferences.persistent
+          ? 'Saved in ~/.config/sandboxd/preferences.json on the persistent agent home.'
+          : 'Session only — not persisted.'}
+      </p>
 
-      {#if settings.error}
-        <Alert variant="destructive" class="mt-3">
-          <AlertTitle>Could not save</AlertTitle>
-          <AlertDescription>{settings.error}</AlertDescription>
-        </Alert>
-      {/if}
-      {#if settings.saved && !settings.dirty}
-        <p class="mt-3 text-xs text-muted-foreground" role="status">Saved.</p>
-      {/if}
+      {#if preferences.loading && !preferences.loaded}
+        <div class="flex items-center gap-2 py-3 text-xs text-muted-foreground">
+          <Spinner />
+          Loading preferences…
+        </div>
+      {:else}
+        <div class="mt-3 space-y-3">
+          <label class="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              class="mt-0.5 size-4 shrink-0 accent-primary disabled:opacity-50"
+              checked={preferences.wordWrap}
+              disabled={preferences.saving}
+              onchange={(event) => void preferences.setWordWrap(event.currentTarget.checked)}
+            />
+            <span class="min-w-0">
+              <span class="block text-xs font-medium">Word wrap in editor</span>
+              <span class="block text-[11px] text-muted-foreground">
+                Wrap long lines instead of scrolling horizontally.
+              </span>
+            </span>
+          </label>
 
-      <div class="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={settings.saving} onclick={() => void settings.save()}>
-          {#if settings.saving}
-            <Spinner data-icon="inline-start" />
-          {:else}
-            <SaveIcon data-icon="inline-start" />
-          {/if}
-          {settings.saving ? 'Saving…' : 'Save'}
-        </Button>
-        <span class="text-[11px] text-muted-foreground">
-          {settings.persistent ? 'Persisted across restarts.' : 'Session only — not persisted.'}
-        </span>
-      </div>
-
-      {#if settings.effectivePath}
-        <div class="mt-4 border-t border-border/70 pt-3">
-          <div class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Effective PATH
+          <div>
+            <span class="block text-xs font-medium">Markdown default open mode</span>
+            <span class="mt-0.5 block text-[11px] text-muted-foreground">
+              How Markdown files open from the explorer and links.
+            </span>
+            <div class="mt-1.5 flex flex-wrap gap-x-4 gap-y-2">
+              <label class="flex cursor-pointer items-center gap-2 text-xs">
+                <input
+                  type="radio"
+                  name="markdown-open-mode"
+                  class="size-4 accent-primary disabled:opacity-50"
+                  value="edit"
+                  checked={preferences.markdownOpenMode === 'edit'}
+                  disabled={preferences.saving}
+                  onchange={() => void preferences.setMarkdownOpenMode('edit')}
+                />
+                Edit mode
+              </label>
+              <label class="flex cursor-pointer items-center gap-2 text-xs">
+                <input
+                  type="radio"
+                  name="markdown-open-mode"
+                  class="size-4 accent-primary disabled:opacity-50"
+                  value="preview"
+                  checked={preferences.markdownOpenMode === 'preview'}
+                  disabled={preferences.saving}
+                  onchange={() => void preferences.setMarkdownOpenMode('preview')}
+                />
+                Preview mode
+              </label>
+            </div>
           </div>
-          <code class="mt-1 block break-all whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground"
-            >{settings.effectivePath}</code
-          >
         </div>
       {/if}
-    {/if}
+
+      {#if preferences.error}
+        <Alert variant="destructive" class="mt-3">
+          <AlertTitle class="text-xs">
+            {preferences.loaded ? 'Could not save preferences' : 'Could not load preferences'}
+          </AlertTitle>
+          <AlertDescription class="text-[11px]">
+            <p class="break-words">{preferences.error}</p>
+            {#if !preferences.loaded}
+              <Button
+                size="xs"
+                variant="outline"
+                class="mt-2"
+                onclick={() => void preferences.load()}
+              >
+                <RotateCcwIcon data-icon="inline-start" />
+                Retry
+              </Button>
+            {/if}
+          </AlertDescription>
+        </Alert>
+      {/if}
+    </section>
+
+    <section class="mt-4 border-t border-border/70 pt-3" aria-labelledby="shell-path-heading">
+      <h3 id="shell-path-heading" class="text-xs font-medium">Agent shell PATH</h3>
+      <p class="mt-0.5 text-[11px] text-muted-foreground">
+        Extra directories for agent commands and new terminals
+      </p>
+
+      {#if settings.loading && !settings.loaded}
+        <div class="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+          <Spinner />
+          Loading settings…
+        </div>
+      {:else if settings.error && !settings.text && !settings.savedText && !settings.effectivePath}
+        <Alert variant="destructive" class="mt-3">
+          <AlertTitle>Could not load settings</AlertTitle>
+          <AlertDescription>
+            <p class="break-words">{settings.error}</p>
+            <Button size="xs" variant="outline" class="mt-2" onclick={() => void settings.load()}>
+              <RotateCcwIcon data-icon="inline-start" />
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      {:else}
+        <Field.FieldGroup class="mt-3">
+          <Field.Field>
+            <Field.FieldLabel for="shell-path-dirs">Extra PATH directories</Field.FieldLabel>
+            <Textarea
+              id="shell-path-dirs"
+              rows={6}
+              spellcheck="false"
+              class="min-h-28 font-mono text-xs leading-relaxed"
+              placeholder={'/home/agent/j2v-v0.1.17-linux-x64\n/opt/another-bin'}
+              aria-describedby="shell-path-hint"
+              bind:value={settings.text}
+              oninput={onInput}
+            />
+            <Field.FieldDescription id="shell-path-hint">
+              One directory per line, or comma-separated. Absolute paths; <code>~</code> expands to
+              the agent's home. Prepended to <code>PATH</code> for agent shell commands,
+              <code>code_run</code>, and new terminals. Applies to the next command immediately.
+            </Field.FieldDescription>
+          </Field.Field>
+        </Field.FieldGroup>
+
+        {#if settings.error}
+          <Alert variant="destructive" class="mt-3">
+            <AlertTitle>Could not save</AlertTitle>
+            <AlertDescription>{settings.error}</AlertDescription>
+          </Alert>
+        {/if}
+        {#if settings.saved && !settings.dirty}
+          <p class="mt-3 text-xs text-muted-foreground" role="status">Saved.</p>
+        {/if}
+
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={settings.saving} onclick={() => void settings.save()}>
+            {#if settings.saving}
+              <Spinner data-icon="inline-start" />
+            {:else}
+              <SaveIcon data-icon="inline-start" />
+            {/if}
+            {settings.saving ? 'Saving…' : 'Save'}
+          </Button>
+          <span class="text-[11px] text-muted-foreground">
+            {settings.persistent ? 'Persisted across restarts.' : 'Session only — not persisted.'}
+          </span>
+        </div>
+
+        {#if settings.effectivePath}
+          <div class="mt-4 border-t border-border/70 pt-3">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Effective PATH
+            </div>
+            <code class="mt-1 block break-all whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground"
+              >{settings.effectivePath}</code
+            >
+          </div>
+        {/if}
+      {/if}
+    </section>
 
     <ToolchainSection {active} />
   </div>

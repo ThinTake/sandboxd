@@ -58,6 +58,7 @@
   import { joinDropPath, resolveDropDir, uploadPercent } from '#lib/upload.js';
   import { terminals } from '#lib/state/terminals.svelte.js';
   import { ui } from '#lib/state/ui.svelte.js';
+  import { isMobile } from '#lib/state/viewport.svelte.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
 
   type Row =
@@ -341,6 +342,7 @@
         // Single click opens a replaceable preview tab until pinned or edited.
         workbench.openFile(entry.path, { focus: opts.focusEditor ?? false, temporary: true });
       }
+      if (isMobile.current) ui.setSidebarCollapsed(true);
     }
   }
 
@@ -396,8 +398,16 @@
     if (!entry.is_dir) return;
     activePath = entry.path;
     ui.setTerminalPanelOpen(true);
+    if (isMobile.current) ui.setSidebarCollapsed(true);
     // Pass the folder as the cwd and use its name as the tab title.
     await terminals.create(entry.path, entry.name);
+  }
+
+  async function openTerminalAtRoot() {
+    const title = rootDisplay && rootDisplay !== '.' ? baseName(rootDisplay) : 'workspace';
+    ui.setTerminalPanelOpen(true);
+    if (isMobile.current) ui.setSidebarCollapsed(true);
+    await terminals.create(rootDir, title);
   }
 
   /** Match nested separators in a typed name to the parent directory style. */
@@ -998,7 +1008,7 @@
         <Spinner class="ml-auto size-3 text-muted-foreground" />
       {/if}
     {:else}
-      <span class="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground opacity-0 group-hover/row:opacity-100">
+      <span class="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground opacity-100 md:opacity-0 md:group-hover/row:opacity-100">
         {formatSize(entry.size)}
       </span>
     {/if}
@@ -1013,6 +1023,7 @@
     <Button
       size="icon-xs"
       variant="ghost"
+      class="size-7 md:size-6"
       aria-label="New file"
       title="New file"
       onclick={() => beginCreate('file')}
@@ -1022,6 +1033,7 @@
     <Button
       size="icon-xs"
       variant="ghost"
+      class="size-7 md:size-6"
       aria-label="New folder"
       title="New folder"
       onclick={() => beginCreate('folder')}
@@ -1031,6 +1043,7 @@
     <Button
       size="icon-xs"
       variant="ghost"
+      class="size-7 md:size-6"
       aria-label="Upload files"
       title="Upload files to the selected folder"
       onclick={() => fileInput?.click()}
@@ -1041,6 +1054,7 @@
     <Button
       size="icon-xs"
       variant="ghost"
+      class="size-7 md:size-6"
       aria-label="Refresh explorer"
       title="Refresh"
       disabled={busy}
@@ -1055,13 +1069,17 @@
     <DropdownMenu.Root>
       <DropdownMenu.Trigger>
         {#snippet child({ props })}
-          <Button {...props} size="icon-xs" variant="ghost" aria-label="More explorer actions" title="More actions">
+          <Button {...props} size="icon-xs" variant="ghost" class="size-7 md:size-6" aria-label="More explorer actions" title="More actions">
             <EllipsisIcon />
           </Button>
         {/snippet}
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end" class="w-auto min-w-40">
         <DropdownMenu.Group>
+          <DropdownMenu.Item onSelect={() => void openTerminalAtRoot()}>
+            <SquareTerminalIcon />
+            Open in Terminal
+          </DropdownMenu.Item>
           <DropdownMenu.Item onSelect={collapseAll}>
             <ChevronsDownUpIcon />
             Collapse Folders
@@ -1240,7 +1258,7 @@
       {#each rows as row (row.kind === 'entry' ? row.entry.path : `__create-${row.dir}`)}
         {#if row.kind === 'create'}
           <div
-            class="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-foreground ring-1 ring-inset ring-primary/60 bg-primary/5"
+            class="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs text-foreground ring-1 ring-inset ring-primary/60 bg-primary/5 md:h-7"
             style="padding-left: {0.5 + row.depth * 0.9}rem"
           >
             <span class="size-4 shrink-0" aria-hidden="true"></span>
@@ -1253,7 +1271,7 @@
             </span>
             {#if creating}
               <Input
-                class="h-6 min-w-0 flex-1 rounded-sm px-1 py-0 text-xs"
+                class="h-7 min-w-0 flex-1 rounded-sm px-1 py-0 text-xs md:h-6"
                 aria-label={creating.kind === 'folder' ? 'New folder name' : 'New file name'}
                 data-create-name=""
                 placeholder={creating.kind === 'folder' ? 'Folder name…' : 'File name…'}
@@ -1285,7 +1303,7 @@
             tabindex={activePath === entry.path ? 0 : -1}
             title={entry.path}
             style="padding-left: {0.5 + row.depth * 0.9}rem"
-            class="group/row flex h-7 select-none items-center gap-1.5 rounded-md pr-1.5 text-xs outline-none transition-colors focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring {isSelected
+            class="group/row flex h-9 select-none items-center gap-1.5 rounded-md pr-1.5 text-xs outline-none transition-colors focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring md:h-7 {isSelected
               ? 'bg-accent text-accent-foreground'
               : 'text-foreground/90 hover:bg-muted/50'} {isActiveFile ? 'border-l-2 border-primary pl-1' : ''} {dropRow === entry.path && entry.is_dir ? 'ring-1 ring-inset ring-primary' : ''}"
             onclick={(event) =>
@@ -1300,6 +1318,7 @@
                 // Double-click pins the preview tab (or opens a persistent one).
                 activePath = entry.path;
                 workbench.openFile(entry.path, { focus: true, pin: true });
+                if (isMobile.current) ui.setSidebarCollapsed(true);
               }
             }}
             onkeydown={(event) => {
@@ -1426,6 +1445,13 @@
           <ContextMenu.Item onSelect={selectAllVisible}>Select All</ContextMenu.Item>
         </ContextMenu.Group>
       {:else}
+        <ContextMenu.Group>
+          <ContextMenu.Item onSelect={() => void openTerminalAtRoot()}>
+            <SquareTerminalIcon />
+            Open in Terminal
+          </ContextMenu.Item>
+        </ContextMenu.Group>
+        <ContextMenu.Separator />
         <ContextMenu.Group>
           <ContextMenu.Item onSelect={() => beginCreate('file', targetDir())}>
             <FilePlusIcon />

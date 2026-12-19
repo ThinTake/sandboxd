@@ -39,6 +39,9 @@ type Options struct {
 	// GET/PUT /api/v1/settings/shell-path. It may be nil: the settings
 	// endpoints then answer 503 while every other route keeps working.
 	PathStore *agentenv.Store
+	// Preferences backs GET/PUT /api/v1/settings/preferences. It may be nil:
+	// those endpoints then answer 503 while every other route keeps working.
+	Preferences *PreferencesStore
 	// JobPIDs optionally returns the PIDs of running MCP background shell
 	// jobs, so GET /api/v1/processes can badge them (and their descendants)
 	// as "mcp-shell" instead of the generic daemon-descendant "mcp". It may
@@ -57,6 +60,7 @@ type API struct {
 	maxUploadBytes int64
 	activity       *activity.Store
 	pathStore      *agentenv.Store
+	preferences    *PreferencesStore
 	jobPIDs        func() map[int]bool
 	toolchains     *shell.Group
 	acceptOptions  websocket.AcceptOptions
@@ -76,6 +80,7 @@ func New(opts Options) (*API, error) {
 		maxUploadBytes: opts.MaxUploadBytes,
 		activity:       opts.Activity,
 		pathStore:      opts.PathStore,
+		preferences:    opts.Preferences,
 		jobPIDs:        opts.JobPIDs,
 		toolchains:     opts.Toolchains,
 		acceptOptions: websocket.AcceptOptions{
@@ -133,6 +138,8 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 
 	mount("GET /api/v1/settings/shell-path", a.handleShellPathGet)
 	mount("PUT /api/v1/settings/shell-path", a.handleShellPathPut)
+	mount("GET /api/v1/settings/preferences", a.handlePreferencesGet)
+	mount("PUT /api/v1/settings/preferences", a.handlePreferencesPut)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

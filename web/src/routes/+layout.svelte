@@ -10,6 +10,7 @@
   import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
   import { setUnauthorizedHandler } from '#lib/api.js';
   import { auth } from '#lib/state/auth.svelte.js';
+  import { preferences } from '#lib/state/preferences.svelte.js';
   import { settings } from '#lib/state/settings.svelte.js';
   import { terminals } from '#lib/state/terminals.svelte.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
@@ -55,6 +56,7 @@
   $effect(() => {
     if (auth.status === 'in') {
       terminals.resume();
+      void preferences.load();
     } else if (auth.status === 'out' || auth.status === 'expired') {
       terminals.pause();
     }

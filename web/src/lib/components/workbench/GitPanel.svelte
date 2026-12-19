@@ -343,7 +343,7 @@
 
       {#if stagedFiles.length > 0}
         <div class="mb-1">
-          <div class="flex h-7 items-center gap-1 px-1.5">
+          <div class="flex h-8 items-center gap-1 px-1.5 md:h-7">
             <span class="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Staged Changes
             </span>
@@ -363,7 +363,7 @@
             </Button>
           </div>
           {#each stagedFiles as file (file.path)}
-            <div class="group/row flex h-7 items-center gap-1 rounded-md pr-1 hover:bg-muted/50">
+            <div class="group/row flex h-9 items-center gap-1 rounded-md pr-1 hover:bg-muted/50 md:h-7">
               <button
                 type="button"
                 class="flex h-full min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left text-xs outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
@@ -385,7 +385,7 @@
               <Button
                 size="icon-xs"
                 variant="ghost"
-                class="opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                class="opacity-100 focus-visible:opacity-100 md:opacity-0 md:group-hover/row:opacity-100"
                 title="Unstage"
                 aria-label="Unstage {file.path}"
                 disabled={!!busy}
@@ -400,7 +400,7 @@
 
       {#if unstagedFiles.length > 0}
         <div class="mb-1">
-          <div class="flex h-7 items-center gap-1 px-1.5">
+          <div class="flex h-8 items-center gap-1 px-1.5 md:h-7">
             <span class="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Changes
             </span>
@@ -420,7 +420,7 @@
             </Button>
           </div>
           {#each unstagedFiles as file (file.path)}
-            <div class="group/row flex h-7 items-center gap-1 rounded-md pr-1 hover:bg-muted/50">
+            <div class="group/row flex h-9 items-center gap-1 rounded-md pr-1 hover:bg-muted/50 md:h-7">
               <button
                 type="button"
                 class="flex h-full min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left text-xs outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
@@ -443,7 +443,7 @@
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  class="opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                  class="opacity-100 focus-visible:opacity-100 md:opacity-0 md:group-hover/row:opacity-100"
                   title="Discard changes"
                   aria-label="Discard changes to {file.path}"
                   disabled={!!busy}
@@ -455,7 +455,7 @@
               <Button
                 size="icon-xs"
                 variant="ghost"
-                class="opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                class="opacity-100 focus-visible:opacity-100 md:opacity-0 md:group-hover/row:opacity-100"
                 title="Stage"
                 aria-label="Stage {file.path}"
                 disabled={!!busy}

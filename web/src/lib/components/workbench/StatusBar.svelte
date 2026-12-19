@@ -12,7 +12,7 @@
 </script>
 
 <footer
-  class="flex h-6 shrink-0 items-center gap-3 overflow-hidden border-t border-border/70 bg-card/80 px-2.5 text-[11px] text-muted-foreground"
+  class="flex h-7 shrink-0 items-center gap-3 overflow-hidden border-t border-border/70 bg-card/80 px-2.5 text-[11px] text-muted-foreground md:h-6"
 >
   <span class="min-w-0 flex-1 truncate" title={activeDoc?.path ?? ''}>
     {#if activeDoc}
@@ -24,7 +24,7 @@
 
   <button
     type="button"
-    class="flex shrink-0 items-center gap-1 rounded px-1 py-0.5 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    class="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     title="Toggle terminal panel"
     onclick={() => ui.setTerminalPanelOpen(!ui.terminalPanelOpen)}
   >

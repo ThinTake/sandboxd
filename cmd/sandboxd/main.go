@@ -151,6 +151,15 @@ func agentPathStateFile(cfg *config.Config) string {
 	return filepath.Join(cfg.Server.LogDir, "agent-path.json")
 }
 
+// webUIPreferencesFile is where web UI preferences persist across restarts
+// (on the persistent /home/agent volume in Docker).
+func webUIPreferencesFile(cfg *config.Config) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".config", "sandboxd", "preferences.json")
+	}
+	return filepath.Join(cfg.Server.LogDir, "webui-preferences.json")
+}
+
 // ephemeralAgentEnvStore builds a non-persisting store from cfg for callers
 // that do not supply the shared store (tests). Invalid configured dirs
 // yield nil (inherit PATH) rather than failing construction.
@@ -345,6 +354,7 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 			MaxUploadBytes: cfg.Tools.WebUI.MaxUploadBytes,
 			Activity:       activityStore,
 			PathStore:      envStore,
+			Preferences:    webui.NewPreferencesStore(webUIPreferencesFile(cfg)),
 			JobPIDs:        jobPIDs,
 			Toolchains:     shellGroup,
 		})

@@ -45,6 +45,7 @@ import { newId } from '#lib/workspace/ids.js';
 import { clearAllEditorViewStates, clearEditorViewState } from './editorViewState.js';
 import FileView from '#lib/components/workbench/FileView.svelte';
 import type { PersistedWorkspace } from './persistence.js';
+import { preferences } from './preferences.svelte.js';
 
 export interface GitDiffDoc {
   relPath: string;
@@ -585,16 +586,39 @@ class WorkbenchState {
   ): string | null {
     // Explicit persistent opens (no flags, or pin:true) win over temporary.
     const temporaryRequest = opts.temporary === true && opts.pin !== true;
+    // Markdown files can open directly in a rendered preview by preference.
+    const preferPreview = isMarkdownPath(path) && preferences.markdownOpenMode === 'preview';
     const existing = this.docByPath(path);
     if (existing) {
       if (opts.side) {
-        const viewId = this.#createView(existing.id, opts.side === true ? 'right' : opts.side);
+        const viewId = this.#createView(existing.id, opts.side === true ? 'right' : opts.side, {
+          preview: preferPreview,
+        });
         if (viewId && (opts.line !== undefined || opts.focus)) {
           this.#reveal(viewId, opts.line, opts.focus ?? true);
         }
         return viewId;
       }
       const views = this.viewsForDoc(existing.id);
+      if (preferPreview) {
+        const previewViews = views.filter((id) => this.tabViews[id]?.preview);
+        const previewId =
+          (this.focusedViewId && previewViews.includes(this.focusedViewId)
+            ? this.focusedViewId
+            : null) ?? previewViews[0];
+        if (previewId) {
+          this.#activateView(previewId);
+          if (opts.line !== undefined || opts.focus) {
+            this.#reveal(previewId, opts.line, opts.focus ?? true);
+          }
+          return previewId;
+        }
+        const created = this.#createView(existing.id, null, { preview: true });
+        if (created && (opts.line !== undefined || opts.focus)) {
+          this.#reveal(created, opts.line, opts.focus ?? true);
+        }
+        return created;
+      }
       const editViews = views.filter((id) => !this.tabViews[id]?.preview);
       const viewId =
         (this.focusedViewId && editViews.includes(this.focusedViewId) ? this.focusedViewId : null) ??
@@ -618,8 +642,9 @@ class WorkbenchState {
 
     const doc = this.#createDocRecord(path);
     const side = opts.side ? (opts.side === true ? 'right' : opts.side) : null;
-    const viewId =
-      temporaryRequest && !side
+    const viewId = preferPreview
+      ? this.#createView(doc.id, side, { preview: true })
+      : temporaryRequest && !side
         ? this.#createTemporaryView(doc, this.focusedViewId, null)
         : this.#createView(doc.id, side, { temporary: temporaryRequest });
     if (!viewId) {

@@ -16,12 +16,15 @@
   } from '#lib/state/persistence.js';
   import { terminals } from '#lib/state/terminals.svelte.js';
   import { ui } from '#lib/state/ui.svelte.js';
+  import { isMobile } from '#lib/state/viewport.svelte.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
 
   let ready = $state(false);
   let sidebarPane = $state.raw<PaneAPI | undefined>();
   let terminalPane = $state.raw<PaneAPI | undefined>();
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let wasMobile = isMobile.current;
+  let lastFocusedView: string | null = null;
 
   function makeSnapshot(): PersistedWorkspace {
     const wb = workbench.snapshotForSave();
@@ -95,11 +98,41 @@
       workbench.restore(saved);
       void terminals.load(saved?.terminalOrder ?? [], saved?.activeTerminalId ?? null);
     }
-    if (sidebarPane) ui.attachSidebar(sidebarPane);
-    if (terminalPane) ui.attachTerminal(terminalPane);
+    if (isMobile.current) {
+      ui.setSidebarCollapsed(true);
+      ui.setTerminalPanelOpen(false);
+    }
     ready = true;
     window.addEventListener('keydown', onKeydown);
     window.addEventListener('pagehide', flushSave);
+  });
+
+  $effect(() => {
+    if (sidebarPane) ui.attachSidebar(sidebarPane);
+    if (terminalPane) ui.attachTerminal(terminalPane);
+    if (!sidebarPane && !terminalPane) ui.detachPanes();
+  });
+
+  // Collapse drawers when the viewport crosses into the mobile layout.
+  $effect(() => {
+    const mobile = isMobile.current;
+    if (mobile && !wasMobile) {
+      ui.setSidebarCollapsed(true);
+      ui.setTerminalPanelOpen(false);
+    }
+    wasMobile = mobile;
+  });
+
+  // Opening a file from the mobile drawer should reveal the editor.
+  $effect(() => {
+    const focused = workbench.focusedViewId;
+    if (lastFocusedView === null) {
+      lastFocusedView = focused;
+      return;
+    }
+    if (focused === lastFocusedView) return;
+    lastFocusedView = focused;
+    if (isMobile.current && !ui.sidebarCollapsed) ui.setSidebarCollapsed(true);
   });
 
   onDestroy(() => {
@@ -129,65 +162,96 @@
 <div class="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
   <TopBar />
 
-  <div class="min-h-0 flex-1">
-    <Resizable.PaneGroup
-      direction="horizontal"
-      class="min-h-0"
-      onLayoutChange={(layout) => ui.onSidebarLayout(layout)}
-    >
-      <Resizable.Pane
-        bind:this={sidebarPane}
-        defaultSize={ui.sidebarPct}
-        minSize={14}
-        maxSize={45}
-        collapsible
-        collapsedSize={0}
-        onCollapse={() => ui.setSidebarCollapsed(true)}
-        onExpand={() => ui.setSidebarCollapsed(false)}
-        class="min-h-0 min-w-0 overflow-hidden"
-      >
-        <Sidebar />
-      </Resizable.Pane>
+  {#if isMobile.current}
+    <div class="relative flex min-h-0 flex-1 overflow-hidden">
+      <div class="min-h-0 min-w-0 flex-1">
+        <EditorArea />
+      </div>
 
-      <Resizable.Handle
-        class={ui.sidebarCollapsed ? 'pointer-events-none opacity-0' : 'cursor-col-resize'}
-      />
-
-      <Resizable.Pane defaultSize={100 - ui.sidebarPct} class="min-h-0 min-w-0 overflow-hidden">
-        <Resizable.PaneGroup
-          direction="vertical"
-          class="min-h-0"
-          onLayoutChange={(layout) => ui.onMainLayout(layout)}
+      <div class="absolute inset-0 z-30 {ui.sidebarCollapsed || !ready ? 'hidden' : 'flex'}">
+        <div
+          class="flex h-full w-72 max-w-[85vw] flex-col border-r border-sidebar-border bg-sidebar shadow-2xl"
         >
-          <Resizable.Pane
-            defaultSize={100 - ui.terminalPct}
-            minSize={22}
-            class="min-h-0 min-w-0 overflow-hidden"
-          >
-            <EditorArea />
-          </Resizable.Pane>
+          <Sidebar />
+        </div>
+        <button
+          type="button"
+          class="min-w-0 flex-1 bg-black/50"
+          aria-label="Close sidebar"
+          onclick={() => ui.setSidebarCollapsed(true)}
+        ></button>
+      </div>
 
-          <Resizable.Handle
-            class={ui.terminalPanelOpen ? 'cursor-row-resize' : 'pointer-events-none opacity-0'}
-          />
+      <div
+        class="absolute inset-x-0 bottom-0 z-20 h-[55%] min-h-48 border-t border-border bg-[#111111] shadow-2xl {ui.terminalPanelOpen &&
+        ready
+          ? 'block'
+          : 'hidden'}"
+      >
+        <TerminalPanel />
+      </div>
+    </div>
+  {:else}
+    <div class="min-h-0 flex-1">
+      <Resizable.PaneGroup
+        direction="horizontal"
+        class="min-h-0"
+        onLayoutChange={(layout) => ui.onSidebarLayout(layout)}
+      >
+        <Resizable.Pane
+          bind:this={sidebarPane}
+          defaultSize={ui.sidebarPct}
+          minSize={14}
+          maxSize={45}
+          collapsible
+          collapsedSize={0}
+          onCollapse={() => ui.setSidebarCollapsed(true)}
+          onExpand={() => ui.setSidebarCollapsed(false)}
+          class="min-h-0 min-w-0 overflow-hidden"
+        >
+          <Sidebar />
+        </Resizable.Pane>
 
-          <Resizable.Pane
-            bind:this={terminalPane}
-            defaultSize={ui.terminalPct}
-            minSize={12}
-            maxSize={70}
-            collapsible
-            collapsedSize={0}
-            onCollapse={() => ui.setTerminalPanelOpen(false)}
-            onExpand={() => ui.setTerminalPanelOpen(true)}
-            class="min-h-0 min-w-0 overflow-hidden"
+        <Resizable.Handle
+          class={ui.sidebarCollapsed ? 'pointer-events-none opacity-0' : 'cursor-col-resize'}
+        />
+
+        <Resizable.Pane defaultSize={100 - ui.sidebarPct} class="min-h-0 min-w-0 overflow-hidden">
+          <Resizable.PaneGroup
+            direction="vertical"
+            class="min-h-0"
+            onLayoutChange={(layout) => ui.onMainLayout(layout)}
           >
-            <TerminalPanel />
-          </Resizable.Pane>
-        </Resizable.PaneGroup>
-      </Resizable.Pane>
-    </Resizable.PaneGroup>
-  </div>
+            <Resizable.Pane
+              defaultSize={100 - ui.terminalPct}
+              minSize={22}
+              class="min-h-0 min-w-0 overflow-hidden"
+            >
+              <EditorArea />
+            </Resizable.Pane>
+
+            <Resizable.Handle
+              class={ui.terminalPanelOpen ? 'cursor-row-resize' : 'pointer-events-none opacity-0'}
+            />
+
+            <Resizable.Pane
+              bind:this={terminalPane}
+              defaultSize={ui.terminalPct}
+              minSize={12}
+              maxSize={70}
+              collapsible
+              collapsedSize={0}
+              onCollapse={() => ui.setTerminalPanelOpen(false)}
+              onExpand={() => ui.setTerminalPanelOpen(true)}
+              class="min-h-0 min-w-0 overflow-hidden"
+            >
+              <TerminalPanel />
+            </Resizable.Pane>
+          </Resizable.PaneGroup>
+        </Resizable.Pane>
+      </Resizable.PaneGroup>
+    </div>
+  {/if}
 
   <StatusBar />
   <DirtyCloseDialog />

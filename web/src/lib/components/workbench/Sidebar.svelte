@@ -18,7 +18,7 @@
   class="flex h-full min-h-0 w-full flex-col gap-0 bg-sidebar text-sidebar-foreground"
 >
   <Tabs.List
-    class="grid h-9 w-full shrink-0 grid-cols-5 items-stretch gap-0 rounded-none border-b border-sidebar-border bg-sidebar p-0"
+    class="grid h-11 w-full shrink-0 grid-cols-5 items-stretch gap-0 rounded-none border-b border-sidebar-border bg-sidebar p-0 md:h-9"
   >
     <Tabs.Trigger
       value="files"
