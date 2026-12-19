@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ThinTake/sandboxd/internal/tools/files"
 )
 
 const (
@@ -231,7 +233,7 @@ func (a *API) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	resolved, err := a.guard.Resolve(req.Path)
+	resolved, err := a.activeGuard().Resolve(req.Path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -307,7 +309,7 @@ func (a *API) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid upload filename %q", part.FileName()))
 			return
 		}
-		destination, err := a.guard.Resolve(filepath.Join(dir, name))
+		destination, err := a.activeGuard().Resolve(filepath.Join(dir, name))
 		if err != nil {
 			_ = part.Close()
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -390,12 +392,12 @@ func (a *API) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from, err := a.guard.Resolve(req.From)
+	from, err := a.activeGuard().Resolve(req.From)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	to, err := a.guard.Resolve(req.To)
+	to, err := a.activeGuard().Resolve(req.To)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -459,12 +461,12 @@ func (a *API) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from, err := a.guard.Resolve(req.From)
+	from, err := a.activeGuard().Resolve(req.From)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	to, err := a.guard.Resolve(req.To)
+	to, err := a.activeGuard().Resolve(req.To)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -495,7 +497,7 @@ func (a *API) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Never let overwrite remove the workspace/filesystem root itself.
-		if to == a.guard.Workspace() || filepath.Dir(to) == to {
+		if to == a.activeGuard().Workspace() || filepath.Dir(to) == to {
 			writeError(w, http.StatusConflict, "refusing to overwrite the workspace or filesystem root")
 			return
 		}
@@ -620,12 +622,13 @@ func copyFileContents(src, dst string, perm os.FileMode) error {
 }
 
 func (a *API) handleFileDelete(w http.ResponseWriter, r *http.Request) {
-	resolved, err := a.resolveQueryPath(r)
+	guard := a.activeGuard()
+	resolved, err := resolveQueryPathWithGuard(guard, r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if resolved == a.guard.Workspace() || filepath.Dir(resolved) == resolved {
+	if resolved == guard.Workspace() || filepath.Dir(resolved) == resolved {
 		writeError(w, http.StatusConflict, "refusing to delete the workspace or filesystem root")
 		return
 	}
@@ -653,11 +656,15 @@ func (a *API) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) resolveQueryPath(r *http.Request) (string, error) {
+	return resolveQueryPathWithGuard(a.activeGuard(), r)
+}
+
+func resolveQueryPathWithGuard(guard *files.PathGuard, r *http.Request) (string, error) {
 	value := r.URL.Query().Get("path")
 	if strings.TrimSpace(value) == "" {
 		value = "."
 	}
-	return a.guard.Resolve(value)
+	return guard.Resolve(value)
 }
 
 // mkdirAllDir creates dir and any missing parents (os.MkdirAll semantics),

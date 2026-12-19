@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 
 	"github.com/ThinTake/sandboxd/internal/activity"
 	"github.com/ThinTake/sandboxd/internal/agentenv"
@@ -42,6 +43,10 @@ type Options struct {
 	// Preferences backs GET/PUT /api/v1/settings/preferences. It may be nil:
 	// those endpoints then answer 503 while every other route keeps working.
 	Preferences *PreferencesStore
+	// Workspace backs GET/PUT /api/v1/workspace and the per-workspace editor
+	// snapshots under /api/v1/workspace/state. It may be nil: those endpoints
+	// then answer 503 and the initial PathGuard workspace stays active.
+	Workspace *WorkspaceStore
 	// JobPIDs optionally returns the PIDs of running MCP background shell
 	// jobs, so GET /api/v1/processes can badge them (and their descendants)
 	// as "mcp-shell" instead of the generic daemon-descendant "mcp". It may
@@ -56,14 +61,29 @@ type Options struct {
 // API owns the web UI HTTP handlers.
 type API struct {
 	terminals      *terminal.Manager
+	initialGuard   *files.PathGuard
+	guardMu        sync.RWMutex
 	guard          *files.PathGuard
 	maxUploadBytes int64
 	activity       *activity.Store
 	pathStore      *agentenv.Store
 	preferences    *PreferencesStore
+	workspace      *WorkspaceStore
 	jobPIDs        func() map[int]bool
 	toolchains     *shell.Group
 	acceptOptions  websocket.AcceptOptions
+}
+
+func (a *API) activeGuard() *files.PathGuard {
+	a.guardMu.RLock()
+	defer a.guardMu.RUnlock()
+	return a.guard
+}
+
+func (a *API) setGuard(guard *files.PathGuard) {
+	a.guardMu.Lock()
+	a.guard = guard
+	a.guardMu.Unlock()
 }
 
 // New validates dependencies and builds the API.
@@ -74,13 +94,19 @@ func New(opts Options) (*API, error) {
 	if opts.PathGuard == nil {
 		return nil, errors.New("webui: path guard is required")
 	}
+	activeGuard := opts.PathGuard
+	if opts.Workspace != nil {
+		activeGuard = files.NewPathGuard(opts.Workspace.Dir(), opts.PathGuard.AllowExternal())
+	}
 	return &API{
 		terminals:      opts.Terminals,
-		guard:          opts.PathGuard,
+		initialGuard:   opts.PathGuard,
+		guard:          activeGuard,
 		maxUploadBytes: opts.MaxUploadBytes,
 		activity:       opts.Activity,
 		pathStore:      opts.PathStore,
 		preferences:    opts.Preferences,
+		workspace:      opts.Workspace,
 		jobPIDs:        opts.JobPIDs,
 		toolchains:     opts.Toolchains,
 		acceptOptions: websocket.AcceptOptions{
@@ -140,6 +166,10 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 	mount("PUT /api/v1/settings/shell-path", a.handleShellPathPut)
 	mount("GET /api/v1/settings/preferences", a.handlePreferencesGet)
 	mount("PUT /api/v1/settings/preferences", a.handlePreferencesPut)
+	mount("GET /api/v1/workspace", a.handleWorkspaceGet)
+	mount("PUT /api/v1/workspace", a.handleWorkspacePut)
+	mount("GET /api/v1/workspace/state", a.handleWorkspaceStateGet)
+	mount("PUT /api/v1/workspace/state", a.handleWorkspaceStatePut)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

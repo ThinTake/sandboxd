@@ -183,6 +183,41 @@
       </div>
     </div>
 
+    {#if doc.externalChange}
+      <Alert class="rounded-none border-x-0 border-t-0 px-3 py-2">
+        <TriangleAlertIcon />
+        <AlertTitle>File changed on disk</AlertTitle>
+        <AlertDescription>
+          <p>
+            {doc.name} changed outside the editor while you have unsaved changes. Reload from
+            disk to discard your edits, or keep editing (saving will overwrite the on-disk
+            version).
+          </p>
+          {#if doc.externalError}
+            <p class="mt-1 break-words text-destructive">{doc.externalError}</p>
+          {/if}
+          <div class="mt-2 flex flex-wrap gap-2">
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={doc.saving}
+              onclick={() => void workbench.reloadExternalChange(doc.id)}
+            >
+              <RotateCcwIcon data-icon="inline-start" />
+              Reload from disk
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={doc.saving}
+              onclick={() => workbench.keepLocalChanges(doc.id)}
+            >
+              Keep my changes
+            </Button>
+          </div>
+        </AlertDescription>
+      </Alert>
+    {/if}
     {#if doc.saveError}
       <Alert variant="destructive" class="rounded-none border-x-0 border-t-0 px-3 py-2">
         <TriangleAlertIcon />

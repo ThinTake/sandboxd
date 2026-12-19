@@ -5,6 +5,7 @@ import { settings } from './settings.svelte.js';
 import { terminals } from './terminals.svelte.js';
 import { ui } from './ui.svelte.js';
 import { workbench } from './workbench.svelte.js';
+import { workspaceStore } from './workspace.svelte.js';
 
 export function hasUnsavedWork(): boolean {
   return workbench.hasDirtyDocs() || settings.dirty;
@@ -22,5 +23,6 @@ export async function signOutAndReset(): Promise<void> {
   workbench.reset();
   settings.reset();
   preferences.reset();
+  workspaceStore.reset();
   ui.reset();
 }

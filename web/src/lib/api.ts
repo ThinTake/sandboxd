@@ -151,9 +151,17 @@ export async function downloadFile(path: string): Promise<Blob> {
   return resp.blob();
 }
 
+export interface FileWriteResult {
+  path: string;
+  size: number;
+  is_dir: boolean;
+  mod_time: string;
+  permissions: string;
+}
+
 /** PUT /api/v1/files/content?path=... with a raw text body. */
-export function writeFile(path: string, content: string): Promise<unknown> {
-  return request(`/api/v1/files/content?path=${encodeURIComponent(path)}`, {
+export function writeFile(path: string, content: string): Promise<FileWriteResult> {
+  return request<FileWriteResult>(`/api/v1/files/content?path=${encodeURIComponent(path)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'text/plain; charset=utf-8' },
     body: content,
@@ -530,6 +538,48 @@ export function updateWebPreferences(input: {
   markdown_open_mode: MarkdownOpenMode;
 }): Promise<WebPreferences> {
   return request<WebPreferences>('/api/v1/settings/preferences', jsonInit('PUT', input));
+}
+
+// --- Workspace & editor state ---------------------------------------------
+
+export interface WorkspaceInfo {
+  workspace_dir: string;
+  default_dir: string;
+  persistent: boolean;
+}
+
+export interface WorkspaceStateResponse {
+  workspace_dir: string;
+  state: unknown | null;
+  persistent: boolean;
+}
+
+/** GET /api/v1/workspace - active web UI workspace directory. */
+export function getWorkspace(): Promise<WorkspaceInfo> {
+  return request<WorkspaceInfo>('/api/v1/workspace');
+}
+
+/** PUT /api/v1/workspace - switch and persist the active workspace directory. */
+export function updateWorkspace(workspaceDir: string): Promise<WorkspaceInfo> {
+  return request<WorkspaceInfo>('/api/v1/workspace', jsonInit('PUT', { workspace_dir: workspaceDir }));
+}
+
+/** GET /api/v1/workspace/state - saved editor snapshot for the active workspace. */
+export function getWorkspaceState(): Promise<WorkspaceStateResponse> {
+  return request<WorkspaceStateResponse>('/api/v1/workspace/state');
+}
+
+/** PUT /api/v1/workspace/state - save the editor snapshot for the active workspace. */
+export function saveWorkspaceState(
+  state: unknown,
+  opts: { keepalive?: boolean } = {},
+): Promise<unknown> {
+  return request('/api/v1/workspace/state', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(state),
+    ...(opts.keepalive ? { keepalive: true } : {}),
+  });
 }
 
 /** Join a directory path (OS-style, as returned by the API) with a name. */

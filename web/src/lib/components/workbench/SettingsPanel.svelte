@@ -4,10 +4,13 @@
   import * as Field from '#lib/components/ui/field/index.js';
   import { Spinner } from '#lib/components/ui/spinner/index.js';
   import { Textarea } from '#lib/components/ui/textarea/index.js';
+  import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
   import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
   import SaveIcon from '@lucide/svelte/icons/save';
   import { preferences } from '#lib/state/preferences.svelte.js';
   import { settings } from '#lib/state/settings.svelte.js';
+  import { ui } from '#lib/state/ui.svelte.js';
+  import { workspaceStore } from '#lib/state/workspace.svelte.js';
   import ToolchainSection from './ToolchainSection.svelte';
 
   let { active }: { active: boolean } = $props();
@@ -18,6 +21,7 @@
       loadAttempted = true;
       if (!settings.loaded) void settings.load();
       if (!preferences.loaded) void preferences.load();
+      if (!workspaceStore.loaded) void workspaceStore.load();
     }
   });
 
@@ -126,6 +130,25 @@
             {/if}
           </AlertDescription>
         </Alert>
+      {/if}
+    </section>
+
+    <section class="mt-4 border-t border-border/70 pt-3" aria-labelledby="workspace-dir-heading">
+      <h3 id="workspace-dir-heading" class="text-xs font-medium">Workspace directory</h3>
+      <p class="mt-0.5 text-[11px] text-muted-foreground">
+        Folder shown in Files, Git, and new terminals. Persisted on the agent home.
+      </p>
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <code class="min-w-0 flex-1 break-all rounded-md border border-border/60 bg-muted/20 px-2 py-1.5 text-[11px] text-muted-foreground"
+          >{workspaceStore.dir || '…'}</code
+        >
+        <Button size="xs" variant="outline" onclick={() => (ui.openFolderDialog = true)}>
+          <FolderOpenIcon data-icon="inline-start" />
+          Open Folder…
+        </Button>
+      </div>
+      {#if workspaceStore.error}
+        <p class="mt-2 break-words text-[11px] text-destructive" role="alert">{workspaceStore.error}</p>
       {/if}
     </section>
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { toast } from 'svelte-sonner';
   import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
@@ -60,6 +60,7 @@
   import { ui } from '#lib/state/ui.svelte.js';
   import { isMobile } from '#lib/state/viewport.svelte.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
+  import { workspaceStore } from '#lib/state/workspace.svelte.js';
 
   type Row =
     | { kind: 'entry'; entry: FileEntry; depth: number; parentDir: string }
@@ -228,6 +229,16 @@
       loadingRoot = false;
     }
   }
+
+  // Reload the tree when the active workspace directory is switched.
+  $effect(() => {
+    const dir = workspaceStore.dir;
+    if (!dir) return;
+    const current = (rootDisplay || rootDir).replace(/[\\/]+$/, '');
+    const next = dir.replace(/[\\/]+$/, '');
+    if (current === next) return;
+    untrack(() => void loadRoot());
+  });
 
   async function loadDir(dir: string) {
     if (loadingDirs[dir]) return;
@@ -1076,6 +1087,10 @@
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end" class="w-auto min-w-40">
         <DropdownMenu.Group>
+          <DropdownMenu.Item onSelect={() => (ui.openFolderDialog = true)}>
+            <FolderOpenIcon />
+            Open Folder…
+          </DropdownMenu.Item>
           <DropdownMenu.Item onSelect={() => void openTerminalAtRoot()}>
             <SquareTerminalIcon />
             Open in Terminal
@@ -1098,7 +1113,17 @@
     title={rootDisplay || rootDir}
   >
     <FolderOpenIcon class="size-3.5 shrink-0" />
-    <span class="truncate font-mono">{rootDisplay || rootDir}</span>
+    <span class="min-w-0 flex-1 truncate font-mono">{rootDisplay || rootDir}</span>
+    <Button
+      size="icon-xs"
+      variant="ghost"
+      class="size-7 md:size-6"
+      aria-label="Open folder"
+      title="Open another folder"
+      onclick={() => (ui.openFolderDialog = true)}
+    >
+      <FolderOpenIcon />
+    </Button>
   </div>
 
   {#if selectedCount > 1}

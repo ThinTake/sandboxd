@@ -76,6 +76,11 @@ export interface FileDocument {
   loadId: number;
   /** Bumped on every model change so rendered previews can recompute. */
   revision: number;
+  /** True when the file changed on disk while this document has unsaved edits. */
+  externalChange: boolean;
+  externalModTime: string;
+  externalSize: number;
+  externalError: string;
 }
 
 export interface TabView {
@@ -131,6 +136,8 @@ class WorkbenchState {
   #nextLoadId = 1;
   #revealNonce = 0;
   #saving = new Map<string, Promise<boolean>>();
+  #syncingModels = new Set<string>();
+  #checkingExternal = false;
 
   getModel(docId: string): monaco.editor.ITextModel | null {
     return this.#models.get(docId) ?? null;
@@ -291,6 +298,10 @@ class WorkbenchState {
       original: '',
       loadId: 0,
       revision: 0,
+      externalChange: false,
+      externalModTime: '',
+      externalSize: 0,
+      externalError: '',
     };
     this.docs[id] = doc;
     return this.docs[id];
@@ -311,13 +322,15 @@ class WorkbenchState {
       const doc = this.docs[docId];
       if (!doc) return;
       doc.revision += 1;
-      // Any edit pins single-click preview tabs for this document.
+      // External disk reloads must not pin single-click preview tabs.
       let pinned = false;
-      for (const viewId of this.viewsForDoc(docId)) {
-        const view = this.tabViews[viewId];
-        if (view?.temporary) {
-          view.temporary = false;
-          pinned = true;
+      if (!this.#syncingModels.has(docId)) {
+        for (const viewId of this.viewsForDoc(docId)) {
+          const view = this.tabViews[viewId];
+          if (view?.temporary) {
+            view.temporary = false;
+            pinned = true;
+          }
         }
       }
       const dirty = model.getValue() !== doc.original;
@@ -328,6 +341,138 @@ class WorkbenchState {
         this.refreshViews(docId);
       }
     });
+  }
+
+  #applyDiskContent(docId: string, data: { content: string; binary: boolean; size: number; mod_time: string; permissions: string }) {
+    const doc = this.docs[docId];
+    if (!doc) return;
+    const kind = classifyFile(doc.path, data.binary);
+    doc.original = kind === 'edit' ? data.content : '';
+    doc.kind = kind;
+    doc.size = data.size;
+    doc.modTime = data.mod_time;
+    doc.permissions = data.permissions;
+    doc.dirty = false;
+    doc.externalChange = false;
+    doc.externalModTime = '';
+    doc.externalSize = 0;
+    doc.externalError = '';
+    if (kind === 'edit') {
+      const model = this.#models.get(docId);
+      if (!model) {
+        this.#ensureModel(docId, doc.path, data.content);
+      } else {
+        this.#syncingModels.add(docId);
+        try {
+          if (model.getValue() !== data.content) model.setValue(data.content);
+        } finally {
+          this.#syncingModels.delete(docId);
+        }
+      }
+      const liveModel = this.#models.get(docId);
+      if (liveModel) {
+        // Monaco canonicalizes line endings; compare future edits against its value.
+        doc.original = liveModel.getValue();
+        doc.dirty = false;
+      }
+    } else {
+      const model = this.#models.get(docId);
+      if (model) {
+        model.dispose();
+        this.#models.delete(docId);
+      }
+    }
+    this.refreshViews(docId);
+  }
+
+  /** Poll metadata for open text documents; auto-reload clean files and flag dirty ones. */
+  async checkExternalChanges(): Promise<void> {
+    if (this.#checkingExternal) return;
+    const targets = Object.values(this.docs).filter(
+      (d) => d.kind === 'edit' && d.status === 'ready' && !d.saving,
+    );
+    if (targets.length === 0) return;
+    this.#checkingExternal = true;
+    try {
+      const byDir = new Map<string, FileDocument[]>();
+      for (const doc of targets) {
+        const dir = parentPath(doc.path);
+        const list = byDir.get(dir);
+        if (list) list.push(doc);
+        else byDir.set(dir, [doc]);
+      }
+      await Promise.all(
+        [...byDir].map(async ([dir, docs]) => {
+          let listing;
+          try {
+            listing = await listFiles(dir);
+          } catch {
+            return;
+          }
+          const entries = new Map(listing.entries.map((e) => [e.name, e]));
+          for (const snapshot of docs) {
+            const entry = entries.get(baseName(snapshot.path));
+            if (!entry) continue;
+            const doc = this.docs[snapshot.id];
+            if (!doc || doc.kind !== 'edit' || doc.status !== 'ready' || doc.saving) continue;
+            if (doc.modTime === entry.mod_time && doc.size === entry.size) continue;
+            if (doc.dirty) {
+              doc.externalChange = true;
+              doc.externalError = '';
+              doc.externalModTime = entry.mod_time;
+              doc.externalSize = entry.size;
+              continue;
+            }
+            try {
+              const data = await readFile(doc.path);
+              const latest = this.docs[snapshot.id];
+              if (!latest || latest.kind !== 'edit' || latest.status !== 'ready') continue;
+              if (latest.dirty) {
+                latest.externalChange = true;
+                latest.externalError = '';
+                latest.externalModTime = entry.mod_time;
+                latest.externalSize = entry.size;
+                continue;
+              }
+              this.#applyDiskContent(snapshot.id, data);
+            } catch (err) {
+              const latest = this.docs[snapshot.id];
+              if (!latest) continue;
+              latest.externalChange = true;
+              latest.externalError = `Could not reload from disk: ${errorText(err)}`;
+            }
+          }
+        }),
+      );
+    } finally {
+      this.#checkingExternal = false;
+    }
+  }
+
+  async reloadExternalChange(docId: string): Promise<void> {
+    const doc = this.docs[docId];
+    if (!doc || doc.kind !== 'edit') return;
+    doc.externalError = '';
+    try {
+      const data = await readFile(doc.path);
+      const latest = this.docs[docId];
+      if (!latest || latest.kind !== 'edit') return;
+      this.#applyDiskContent(docId, data);
+    } catch (err) {
+      const latest = this.docs[docId];
+      if (latest) latest.externalError = `Could not reload from disk: ${errorText(err)}`;
+    }
+  }
+
+  keepLocalChanges(docId: string) {
+    const doc = this.docs[docId];
+    if (!doc) return;
+    doc.modTime = doc.externalModTime;
+    doc.size = doc.externalSize;
+    doc.externalChange = false;
+    doc.externalError = '';
+    doc.externalModTime = '';
+    doc.externalSize = 0;
   }
 
   async #enrich(docId: string, loadId: number, path: string, includeSize: boolean) {
@@ -469,11 +614,20 @@ class WorkbenchState {
       doc.saving = true;
       doc.saveError = '';
       try {
-        await writeFile(doc.path, content);
+        const result = await writeFile(doc.path, content);
         const cur = this.docs[docId];
         if (!cur) return true;
         cur.original = content;
         cur.dirty = model.getValue() !== cur.original;
+        if (result) {
+          cur.size = result.size;
+          cur.modTime = result.mod_time;
+          cur.permissions = result.permissions;
+        }
+        cur.externalChange = false;
+        cur.externalModTime = '';
+        cur.externalSize = 0;
+        cur.externalError = '';
         this.refreshViews(docId);
         return true;
       } catch (err) {

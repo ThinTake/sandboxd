@@ -20,6 +20,7 @@ export class UiState {
   sidebarPct = $state(25);
   terminalPanelOpen = $state(true);
   terminalPct = $state(28);
+  openFolderDialog = $state(false);
 
   // Pane APIs are injected by Workbench after the Resizable panes mount.
   // Plain fields: they are imperative handles, not reactive state.
@@ -109,6 +110,7 @@ export class UiState {
     this.sidebarPct = 25;
     this.terminalPanelOpen = true;
     this.terminalPct = 28;
+    this.openFolderDialog = false;
     this.#sidebarPane = null;
     this.#terminalPane = null;
   }

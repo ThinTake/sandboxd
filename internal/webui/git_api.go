@@ -61,7 +61,7 @@ func (a *API) runGit(ctx context.Context, timeout time.Duration, args ...string)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "git", args...)
-	cmd.Dir = a.guard.Workspace()
+	cmd.Dir = a.activeGuard().Workspace()
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -312,7 +312,7 @@ func (a *API) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 		modified = a.gitShow(r.Context(), ":"+relPath)
 	} else {
 		original = a.gitShow(r.Context(), ":"+relPath)
-		abs, resolveErr := a.guard.Resolve(filepath.FromSlash(relPath))
+		abs, resolveErr := a.activeGuard().Resolve(filepath.FromSlash(relPath))
 		if resolveErr != nil {
 			writeError(w, http.StatusBadRequest, resolveErr.Error())
 			return
@@ -443,7 +443,7 @@ func (a *API) handleGitDiscard(w http.ResponseWriter, r *http.Request) {
 	for _, relPath := range paths {
 		file, known := byPath[relPath]
 		if known && file.IndexStatus == "." && file.WorktreeStatus == "?" {
-			abs, resolveErr := a.guard.Resolve(filepath.FromSlash(relPath))
+			abs, resolveErr := a.activeGuard().Resolve(filepath.FromSlash(relPath))
 			if resolveErr != nil {
 				writeError(w, http.StatusBadRequest, resolveErr.Error())
 				return

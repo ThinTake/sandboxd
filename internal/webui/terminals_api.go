@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/ThinTake/sandboxd/internal/terminal"
 )
@@ -29,6 +30,9 @@ func (a *API) handleTerminalCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.TrimSpace(req.Cwd) == "" {
+		req.Cwd = a.activeGuard().Workspace()
+	}
 	session, err := a.terminals.Start(req.Title, req.Cwd)
 	if err != nil {
 		switch {

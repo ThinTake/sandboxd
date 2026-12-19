@@ -28,38 +28,25 @@ export interface PersistedWorkspace {
   ui: UiSnapshot;
 }
 
-export function loadPersisted(): PersistedWorkspace | null {
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
-    if (!parsed || parsed.version !== 1) return null;
-    return {
-      version: 1,
-      layout: (parsed.layout ?? {}) as LayoutConfig,
-      docs: Array.isArray(parsed.docs) ? parsed.docs : [],
-      views: Array.isArray(parsed.views) ? parsed.views : [],
-      activeViewId: typeof parsed.activeViewId === 'string' ? parsed.activeViewId : null,
-      terminalOrder: Array.isArray(parsed.terminalOrder) ? parsed.terminalOrder : [],
-      activeTerminalId:
-        typeof parsed.activeTerminalId === 'string' ? parsed.activeTerminalId : null,
-      ui: (parsed.ui ?? {}) as UiSnapshot,
-    };
-  } catch {
-    return null;
-  }
+/** Validate and normalize a workspace snapshot loaded from the server. */
+export function normalizePersisted(raw: unknown): PersistedWorkspace | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<PersistedWorkspace>;
+  if (parsed.version !== 1) return null;
+  return {
+    version: 1,
+    layout: (parsed.layout ?? {}) as LayoutConfig,
+    docs: Array.isArray(parsed.docs) ? parsed.docs : [],
+    views: Array.isArray(parsed.views) ? parsed.views : [],
+    activeViewId: typeof parsed.activeViewId === 'string' ? parsed.activeViewId : null,
+    terminalOrder: Array.isArray(parsed.terminalOrder) ? parsed.terminalOrder : [],
+    activeTerminalId:
+      typeof parsed.activeTerminalId === 'string' ? parsed.activeTerminalId : null,
+    ui: (parsed.ui ?? {}) as UiSnapshot,
+  };
 }
 
-export function savePersisted(data: PersistedWorkspace) {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  } catch {
-    // Quota/unavailable storage is non-fatal: the workbench keeps running.
-  }
-}
-
+/** Remove the legacy browser-local workspace snapshot. */
 export function clearPersisted() {
   if (typeof localStorage === 'undefined') return;
   try {

@@ -31,6 +31,7 @@
   } from '#lib/api.js';
   import { baseName } from '#lib/fileKind.js';
   import { workbench } from '#lib/state/workbench.svelte.js';
+  import { workspaceStore } from '#lib/state/workspace.svelte.js';
 
   let { active }: { active: boolean } = $props();
 
@@ -44,6 +45,7 @@
   let pendingDiscard = $state<GitFileStatus[] | null>(null);
   let loadedOnce = false;
   let destroyed = false;
+  let lastWorkspaceDir = '';
 
   const stagedFiles = $derived((status?.files ?? []).filter((f) => f.staged));
   const unstagedFiles = $derived((status?.files ?? []).filter((f) => f.unstaged));
@@ -57,6 +59,18 @@
   );
 
   $effect(() => {
+    const dir = workspaceStore.dir;
+    if (!lastWorkspaceDir) {
+      lastWorkspaceDir = dir;
+    } else if (dir && dir !== lastWorkspaceDir) {
+      lastWorkspaceDir = dir;
+      status = null;
+      loadError = '';
+      actionError = '';
+      commitMessage = '';
+      loadedOnce = false;
+      loadingFirst = true;
+    }
     if (!active) return;
     if (!loadedOnce) {
       loadedOnce = true;
@@ -77,15 +91,16 @@
 
   async function refresh(silent = false) {
     if (destroyed || busy) return;
+    const requestDir = workspaceStore.dir;
     if (!silent) refreshing = true;
     try {
       const next = await getGitStatus();
-      if (destroyed) return;
+      if (destroyed || workspaceStore.dir !== requestDir) return;
       status = next;
       loadError = '';
       if (!silent) actionError = '';
     } catch (err) {
-      if (destroyed) return;
+      if (destroyed || workspaceStore.dir !== requestDir) return;
       const message = err instanceof Error ? err.message : String(err);
       if (!status) loadError = message;
       else if (!silent) actionError = message;
@@ -115,6 +130,7 @@
       if (!destroyed) {
         await refresh(true);
         workbench.reloadGitDiffs();
+        void workbench.checkExternalChanges();
       }
     }
     return ok;

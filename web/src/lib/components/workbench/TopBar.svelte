@@ -9,8 +9,10 @@
   import PanelLeftIcon from '@lucide/svelte/icons/panel-left';
   import SettingsIcon from '@lucide/svelte/icons/settings';
   import UserIcon from '@lucide/svelte/icons/user';
+  import { baseName } from '#lib/fileKind.js';
   import { hasUnsavedWork, signOutAndReset } from '#lib/state/session.js';
   import { ui } from '#lib/state/ui.svelte.js';
+  import { workspaceStore } from '#lib/state/workspace.svelte.js';
 
   let confirmSignOut = $state(false);
   let signingOut = $state(false);
@@ -52,9 +54,12 @@
     <span class="text-sm font-semibold tracking-tight">sandboxd</span>
   </div>
 
-  <div class="ml-2 hidden min-w-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex">
+  <div
+    class="ml-2 hidden min-w-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex"
+    title={workspaceStore.dir}
+  >
     <FolderIcon class="size-3.5 shrink-0" />
-    <span class="truncate">workspace</span>
+    <span class="truncate">{workspaceStore.dir ? baseName(workspaceStore.dir) || workspaceStore.dir : 'workspace'}</span>
   </div>
 
   <div class="ml-auto flex shrink-0 items-center gap-1">

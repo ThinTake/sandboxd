@@ -160,6 +160,15 @@ func webUIPreferencesFile(cfg *config.Config) string {
 	return filepath.Join(cfg.Server.LogDir, "webui-preferences.json")
 }
 
+// webUIWorkspaceFile is where the active web UI workspace directory and
+// per-workspace editor snapshots persist across restarts.
+func webUIWorkspaceFile(cfg *config.Config) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".config", "sandboxd", "workspace.json")
+	}
+	return filepath.Join(cfg.Server.LogDir, "webui-workspace.json")
+}
+
 // ephemeralAgentEnvStore builds a non-persisting store from cfg for callers
 // that do not supply the shared store (tests). Invalid configured dirs
 // yield nil (inherit PATH) rather than failing construction.
@@ -355,6 +364,7 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 			Activity:       activityStore,
 			PathStore:      envStore,
 			Preferences:    webui.NewPreferencesStore(webUIPreferencesFile(cfg)),
+			Workspace:      webui.NewWorkspaceStore(cfg.Server.WorkspaceDir, webUIWorkspaceFile(cfg), cfg.Tools.Files.AllowExternalPaths),
 			JobPIDs:        jobPIDs,
 			Toolchains:     shellGroup,
 		})
