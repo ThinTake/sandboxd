@@ -5,11 +5,13 @@
   import { Spinner } from '#lib/components/ui/spinner/index.js';
   import DownloadIcon from '@lucide/svelte/icons/download';
   import EyeIcon from '@lucide/svelte/icons/eye';
+  import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
   import SaveIcon from '@lucide/svelte/icons/save';
   import SearchIcon from '@lucide/svelte/icons/search';
   import SquarePenIcon from '@lucide/svelte/icons/square-pen';
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
+  import DiffView from './DiffView.svelte';
   import EditorSurface from './EditorSurface.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
   import { downloadFile } from '#lib/api.js';
@@ -37,6 +39,8 @@
         return 'audio';
       case 'edit':
         return 'text';
+      case 'git-diff':
+        return doc.diff?.staged ? 'Staged' : 'Changes';
       default:
         return doc.oversized ? 'too large' : 'binary';
     }
@@ -73,8 +77,11 @@
     <div
       class="flex h-8 shrink-0 items-center gap-2 border-b border-border/70 bg-background px-2.5 text-xs"
     >
-      <span class="min-w-0 flex-1 truncate font-medium text-foreground" title={doc.path}>
-        {doc.path}
+      <span
+        class="min-w-0 flex-1 truncate font-medium text-foreground"
+        title={doc.kind === 'git-diff' ? (doc.diff?.relPath ?? doc.path) : doc.path}
+      >
+        {doc.kind === 'git-diff' ? (doc.diff?.relPath ?? doc.path) : doc.path}
       </span>
       {#if isPreviewTab}
         <Badge variant="secondary" class="shrink-0 px-1.5 py-0 text-[10px] font-normal">
@@ -137,7 +144,18 @@
             <SearchIcon />
           </Button>
         {/if}
-        {#if doc.status !== 'loading'}
+        {#if doc.kind === 'git-diff'}
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Refresh diff"
+            title="Refresh diff"
+            disabled={doc.status === 'loading'}
+            onclick={() => void workbench.reloadDocument(doc.id)}
+          >
+            <RefreshCwIcon />
+          </Button>
+        {:else if doc.status !== 'loading'}
           <Button
             size="icon-xs"
             variant="ghost"
@@ -200,6 +218,19 @@
               Open Editor
             </Button>
           </div>
+        {/if}
+      {:else if doc.kind === 'git-diff'}
+        {#if doc.diff?.binary}
+          <div class="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
+            Binary file — no text diff is available.
+          </div>
+        {:else if doc.diff}
+          <DiffView
+            {viewId}
+            path={doc.diff.relPath}
+            original={doc.diff.original}
+            modified={doc.diff.modified}
+          />
         {/if}
       {:else if doc.kind === 'edit'}
         <EditorSurface {viewId} docId={doc.id} />

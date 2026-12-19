@@ -14,6 +14,7 @@ import * as monaco from 'monaco-editor/editor/editor.api';
 import {
   ApiError,
   downloadFile,
+  getGitDiff,
   listFiles,
   parentPath,
   readFile,
@@ -45,11 +46,21 @@ import { clearAllEditorViewStates, clearEditorViewState } from './editorViewStat
 import FileView from '#lib/components/workbench/FileView.svelte';
 import type { PersistedWorkspace } from './persistence.js';
 
+export interface GitDiffDoc {
+  relPath: string;
+  origPath: string;
+  staged: boolean;
+  original: string;
+  modified: string;
+  binary: boolean;
+}
+
 export interface FileDocument {
   id: string;
   path: string;
   name: string;
-  kind: FileKind;
+  kind: FileKind | 'git-diff';
+  diff: GitDiffDoc | null;
   status: 'loading' | 'ready' | 'error';
   error: string;
   oversized: boolean;
@@ -265,6 +276,7 @@ class WorkbenchState {
       path,
       name: baseName(path),
       kind: classifyFile(path, false),
+      diff: null,
       status: 'loading',
       error: '',
       oversized: false,
@@ -345,6 +357,31 @@ class WorkbenchState {
       const d = this.docs[docId];
       return d && d.loadId === loadId ? d : null;
     };
+
+    if (doc.kind === 'git-diff' && doc.diff) {
+      const relPath = doc.diff.relPath;
+      const staged = doc.diff.staged;
+      const origPath = doc.diff.origPath;
+      try {
+        const data = await getGitDiff(relPath, staged, origPath);
+        const cur = current();
+        if (!cur || !cur.diff) return;
+        cur.diff = {
+          ...cur.diff,
+          original: data.original,
+          modified: data.modified,
+          binary: data.binary,
+        };
+        cur.status = 'ready';
+        this.refreshViews(docId);
+      } catch (err) {
+        const cur = current();
+        if (!cur) return;
+        cur.status = 'error';
+        cur.error = errorText(err);
+      }
+      return;
+    }
 
     if (initialLoadPlan(requested) === 'preview') {
       doc.kind = classifyFile(requested, false);
@@ -594,6 +631,41 @@ class WorkbenchState {
     }
     void this.loadDocument(doc.id);
     return viewId;
+  }
+
+  /** Open (or focus and refresh) a working-tree or staged diff for a git path. */
+  openGitDiff(relPath: string, staged: boolean, origPath = ''): string | null {
+    const existing = Object.values(this.docs).find(
+      (d) => d.kind === 'git-diff' && d.diff?.relPath === relPath && d.diff.staged === staged,
+    );
+    if (existing) {
+      const views = this.viewsForDoc(existing.id);
+      const viewId =
+        (this.focusedViewId && views.includes(this.focusedViewId) ? this.focusedViewId : null) ??
+        views[0];
+      if (viewId) {
+        this.#activateView(viewId);
+        void this.loadDocument(existing.id);
+        return viewId;
+      }
+    }
+    const doc = this.#createDocRecord(`git-diff:${staged ? 'staged' : 'worktree'}:${relPath}`);
+    doc.kind = 'git-diff';
+    doc.name = `${baseName(relPath)} (${staged ? 'Staged' : 'Changes'})`;
+    doc.diff = { relPath, origPath, staged, original: '', modified: '', binary: false };
+    const viewId = this.#createView(doc.id, null);
+    if (!viewId) {
+      this.#disposeDoc(doc.id);
+      return null;
+    }
+    void this.loadDocument(doc.id);
+    return viewId;
+  }
+
+  reloadGitDiffs() {
+    for (const doc of Object.values(this.docs)) {
+      if (doc.kind === 'git-diff') void this.loadDocument(doc.id);
+    }
   }
 
   /** Pin an unpinned single-click preview tab so it stops being replaceable. */
@@ -967,16 +1039,29 @@ class WorkbenchState {
   }
 
   snapshotForSave() {
+    // Git diff tabs are ephemeral and must not be restored as file paths.
+    const gitDiffViews = new Set(
+      Object.values(this.tabViews)
+        .filter((v) => this.docs[v.docId]?.kind === 'git-diff')
+        .map((v) => v.id),
+    );
+    const layout = cloneConfig($state.snapshot(this.config) as LayoutConfig);
+    for (const viewId of gitDiffViews) removeView(layout, viewId);
     return {
-      layout: $state.snapshot(this.config) as LayoutConfig,
-      docs: Object.values(this.docs).map((d) => ({ id: d.id, path: d.path })),
-      views: Object.values(this.tabViews).map((v) => ({
-        id: v.id,
-        docId: v.docId,
-        ...(v.preview ? { preview: true } : {}),
-        ...(v.temporary && !v.preview ? { temporary: true } : {}),
-      })),
-      activeViewId: this.focusedViewId,
+      layout,
+      docs: Object.values(this.docs)
+        .filter((d) => d.kind !== 'git-diff')
+        .map((d) => ({ id: d.id, path: d.path })),
+      views: Object.values(this.tabViews)
+        .filter((v) => !gitDiffViews.has(v.id))
+        .map((v) => ({
+          id: v.id,
+          docId: v.docId,
+          ...(v.preview ? { preview: true } : {}),
+          ...(v.temporary && !v.preview ? { temporary: true } : {}),
+        })),
+      activeViewId:
+        this.focusedViewId && !gitDiffViews.has(this.focusedViewId) ? this.focusedViewId : null,
     };
   }
 

@@ -112,6 +112,15 @@ func (a *API) Register(mux *http.ServeMux, protect func(http.Handler) http.Handl
 	mount("POST /api/v1/files/copy", a.handleFileCopy)
 	mount("DELETE /api/v1/files", a.handleFileDelete)
 
+	mount("GET /api/v1/git/status", a.handleGitStatus)
+	mount("GET /api/v1/git/diff", a.handleGitDiff)
+	mount("POST /api/v1/git/stage", a.handleGitStage)
+	mount("POST /api/v1/git/unstage", a.handleGitUnstage)
+	mount("POST /api/v1/git/discard", a.handleGitDiscard)
+	mount("POST /api/v1/git/commit", a.handleGitCommit)
+	mount("POST /api/v1/git/pull", a.handleGitPull)
+	mount("POST /api/v1/git/push", a.handleGitPush)
+
 	mount("GET /api/v1/activity", a.handleActivityList)
 	mount("DELETE /api/v1/activity", a.handleActivityClear)
 

@@ -1,6 +1,6 @@
 import type { PaneAPI } from 'paneforge';
 
-export type SidebarTab = 'files' | 'monitor' | 'processes' | 'settings';
+export type SidebarTab = 'files' | 'git' | 'monitor' | 'processes' | 'settings';
 
 export interface UiSnapshot {
   sidebarTab: SidebarTab;
@@ -90,6 +90,7 @@ export class UiState {
     if (!input) return;
     if (
       input.sidebarTab === 'files' ||
+      input.sidebarTab === 'git' ||
       input.sidebarTab === 'monitor' ||
       input.sidebarTab === 'processes' ||
       input.sidebarTab === 'settings'

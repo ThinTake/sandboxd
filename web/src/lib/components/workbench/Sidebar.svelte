@@ -3,8 +3,10 @@
   import ActivityIcon from '@lucide/svelte/icons/activity';
   import CpuIcon from '@lucide/svelte/icons/cpu';
   import FilesIcon from '@lucide/svelte/icons/files';
+  import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import SettingsIcon from '@lucide/svelte/icons/settings';
   import Explorer from './Explorer.svelte';
+  import GitPanel from './GitPanel.svelte';
   import MonitorPanel from './MonitorPanel.svelte';
   import ProcessPanel from './ProcessPanel.svelte';
   import SettingsPanel from './SettingsPanel.svelte';
@@ -16,7 +18,7 @@
   class="flex h-full min-h-0 w-full flex-col gap-0 bg-sidebar text-sidebar-foreground"
 >
   <Tabs.List
-    class="grid h-9 w-full shrink-0 grid-cols-4 items-stretch gap-0 rounded-none border-b border-sidebar-border bg-sidebar p-0"
+    class="grid h-9 w-full shrink-0 grid-cols-5 items-stretch gap-0 rounded-none border-b border-sidebar-border bg-sidebar p-0"
   >
     <Tabs.Trigger
       value="files"
@@ -25,6 +27,14 @@
       class="flex h-full items-center justify-center rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
     >
       <FilesIcon class="size-4" />
+    </Tabs.Trigger>
+    <Tabs.Trigger
+      value="git"
+      title="Source Control"
+      aria-label="Source Control"
+      class="flex h-full items-center justify-center rounded-none border-0 border-b-2 border-transparent bg-transparent px-2 text-muted-foreground shadow-none transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none"
+    >
+      <GitBranchIcon class="size-4" />
     </Tabs.Trigger>
     <Tabs.Trigger
       value="monitor"
@@ -54,6 +64,9 @@
 
   <Tabs.Content value="files" class="min-h-0 flex-1 overflow-hidden">
     <Explorer />
+  </Tabs.Content>
+  <Tabs.Content value="git" class="min-h-0 flex-1 overflow-hidden">
+    <GitPanel active={ui.sidebarTab === 'git' && !ui.sidebarCollapsed} />
   </Tabs.Content>
   <Tabs.Content value="monitor" class="min-h-0 flex-1 overflow-hidden">
     <MonitorPanel active={ui.sidebarTab === 'monitor' && !ui.sidebarCollapsed} />

@@ -258,6 +258,76 @@ export function deleteFile(path: string, recursive = false): Promise<unknown> {
   return request(`/api/v1/files${q}`, { method: 'DELETE' });
 }
 
+// --- Git ------------------------------------------------------------------
+
+export interface GitFileStatus {
+  path: string;
+  orig_path?: string;
+  index_status: string;
+  worktree_status: string;
+  staged: boolean;
+  unstaged: boolean;
+  conflict?: boolean;
+}
+
+export interface GitStatus {
+  is_repo: boolean;
+  branch: string;
+  oid: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  files: GitFileStatus[];
+}
+
+export interface GitDiff {
+  path: string;
+  orig_path?: string;
+  staged: boolean;
+  binary: boolean;
+  original: string;
+  modified: string;
+}
+
+export interface GitOutput {
+  output: string;
+}
+
+export function getGitStatus(): Promise<GitStatus> {
+  return request<GitStatus>('/api/v1/git/status');
+}
+
+export function getGitDiff(path: string, staged: boolean, origPath = ''): Promise<GitDiff> {
+  let url = `/api/v1/git/diff?path=${encodeURIComponent(path)}`;
+  if (staged) url += '&staged=1';
+  if (origPath) url += `&orig_path=${encodeURIComponent(origPath)}`;
+  return request<GitDiff>(url);
+}
+
+export function stageGitPaths(paths: string[]): Promise<unknown> {
+  return request('/api/v1/git/stage', jsonInit('POST', { paths }));
+}
+
+export function unstageGitPaths(paths: string[]): Promise<unknown> {
+  return request('/api/v1/git/unstage', jsonInit('POST', { paths }));
+}
+
+export function discardGitPaths(paths: string[]): Promise<unknown> {
+  return request('/api/v1/git/discard', jsonInit('POST', { paths }));
+}
+
+export function commitGit(message: string): Promise<GitOutput> {
+  return request<GitOutput>('/api/v1/git/commit', jsonInit('POST', { message }));
+}
+
+export function pullGit(): Promise<GitOutput> {
+  return request<GitOutput>('/api/v1/git/pull', { method: 'POST' });
+}
+
+export function pushGit(): Promise<GitOutput> {
+  return request<GitOutput>('/api/v1/git/push', { method: 'POST' });
+}
+
 // --- Terminals ------------------------------------------------------------
 
 export async function listTerminals(): Promise<TerminalInfo[]> {
