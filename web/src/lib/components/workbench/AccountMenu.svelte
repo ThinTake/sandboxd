@@ -4,6 +4,7 @@
   import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
   import LogOutIcon from '@lucide/svelte/icons/log-out';
   import UserIcon from '@lucide/svelte/icons/user';
+  import { auth } from '#lib/state/auth.svelte.js';
   import { hasUnsavedWork, signOutAndReset } from '#lib/state/session.js';
 
   let { triggerClass = 'size-8 md:size-6' }: { triggerClass?: string } = $props();
@@ -45,12 +46,18 @@
   <DropdownMenu.Content align="end" class="w-auto min-w-44">
     <DropdownMenu.Label>sandboxd session</DropdownMenu.Label>
     <DropdownMenu.Separator />
-    <DropdownMenu.Group>
-      <DropdownMenu.Item onSelect={requestSignOut}>
-        <LogOutIcon />
-        Sign out
-      </DropdownMenu.Item>
-    </DropdownMenu.Group>
+    {#if auth.mode === 'none'}
+      <DropdownMenu.Label class="font-normal text-muted-foreground">
+        Authentication disabled
+      </DropdownMenu.Label>
+    {:else}
+      <DropdownMenu.Group>
+        <DropdownMenu.Item onSelect={requestSignOut}>
+          <LogOutIcon />
+          Sign out
+        </DropdownMenu.Item>
+      </DropdownMenu.Group>
+    {/if}
   </DropdownMenu.Content>
 </DropdownMenu.Root>
 

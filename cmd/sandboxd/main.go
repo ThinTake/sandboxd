@@ -331,7 +331,7 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 		slog.Warn("authentication disabled (auth.mode=none); development use only")
 		authenticator = auth.NoopAuthenticator{}
 		mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "method": "none"})
+			writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "mode": "none", "method": "none"})
 		})
 		mux.Handle("POST /api/v1/auth/logout", csrf.Handler(auth.RequireAuth(authenticator, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})

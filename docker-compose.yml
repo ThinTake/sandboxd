@@ -38,7 +38,9 @@ services:
       - SANDBOX_API_KEY=${SANDBOX_API_KEY:-}
       # Config file mounted below; env overrides (above) still win over YAML.
       - SANDBOX_CONFIG=/etc/sandboxd/config.yaml
-      - SANDBOX_AUTH_ALLOW_QUERY_KEY=true
+      # Pass through when set in .env/host so YAML (allow_query_key: false)
+      # stays authoritative when unset.
+      - SANDBOX_AUTH_ALLOW_QUERY_KEY
       # Pass-through OIDC settings from the host/.env when set (omit when unset
       # so they don't override values in the mounted YAML config).
       - SANDBOX_AUTH_OIDC_ISSUER

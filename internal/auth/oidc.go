@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +25,6 @@ import (
 const (
 	oidcLoginPath        = "/api/v1/auth/oidc/login"
 	oidcCallbackPath     = "/api/v1/auth/oidc/callback"
-	oidcBackchannelPath  = "/api/v1/auth/oidc/backchannel-logout"
 	oidcStateCookieName  = "sandboxd_oidc_state"
 	oidcStateCookiePath  = "/api/v1/auth/oidc"
 	oidcStateTTL         = 10 * time.Minute
@@ -184,7 +184,7 @@ func NewOIDCAuthenticator(ctx context.Context, cfg OIDCConfig, opts ...OIDCOptio
 	if len(scopes) == 0 {
 		scopes = strings.Fields(defaultOIDCScopeList)
 	}
-	if !containsStringValue(scopes, "openid") {
+	if !slices.Contains(scopes, "openid") {
 		return nil, errors.New(`oidc: scopes must include "openid"`)
 	}
 	mcpAudience := strings.TrimSpace(cfg.MCPAudience)
@@ -584,8 +584,7 @@ func (a *OIDCAuthenticator) VerifyAccessToken(ctx context.Context, rawToken stri
 		return nil, fmt.Errorf("%w: %v", mcpauth.ErrInvalidToken, err)
 	}
 	if tok != nil {
-		if typ, _ := tok.Header["typ"].(string); strings.EqualFold(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(typ)), "application/"), "logout+jwt") ||
-			strings.EqualFold(strings.TrimSpace(typ), "id_token") {
+		if typ, _ := tok.Header["typ"].(string); strings.EqualFold(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(typ)), "application/"), "logout+jwt") {
 			return nil, fmt.Errorf("%w: unsupported token type", mcpauth.ErrInvalidToken)
 		}
 	}
@@ -609,6 +608,7 @@ func (a *OIDCAuthenticator) RequireMCPBearer(next http.Handler) http.Handler {
 	opts := &mcpauth.RequireBearerTokenOptions{
 		ResourceMetadataURL: a.resourceMetadataURL,
 		Scopes:              append([]string(nil), a.mcpScopes...),
+		ClockSkew:           jwtClockSkew,
 	}
 	return mcpauth.RequireBearerToken(a.VerifyAccessToken, opts)(next)
 }
@@ -692,13 +692,4 @@ func normalizeStringList(values []string) []string {
 		}
 	}
 	return out
-}
-
-func containsStringValue(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }

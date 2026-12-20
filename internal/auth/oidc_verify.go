@@ -47,6 +47,14 @@ type oidcProviderMetadata struct {
 	AccessTokenSigningAlgValuesSupported []string `json:"access_token_signing_alg_values_supported"`
 }
 
+type httpStatusError struct {
+	code int
+}
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("unexpected status %d", e.code)
+}
+
 // discoverOIDCProvider fetches authorization server metadata in the priority
 // order required by MCP: RFC 8414 first, then OIDC Discovery with path
 // insertion and finally OIDC Discovery path appending.
@@ -54,24 +62,25 @@ func discoverOIDCProvider(ctx context.Context, issuer string, client *http.Clien
 	if parsed, err := url.Parse(issuer); err != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, fmt.Errorf("oidc: issuer %q must be an absolute URL without query or fragment", issuer)
 	}
-	var metadataURL string
+	var metadata oidcProviderMetadata
+	found := false
 	for _, candidate := range authorizationServerMetadataURLs(issuer) {
-		meta, err := oauthex.GetAuthServerMeta(ctx, candidate, issuer, client)
-		if err != nil {
+		if err := validateProviderEndpointURL(candidate); err != nil {
 			return nil, fmt.Errorf("oidc: discover authorization server metadata: %w", err)
 		}
-		if meta != nil {
-			metadataURL = candidate
-			break
+		err := getJSONLimited(ctx, client, candidate, &metadata)
+		if err != nil {
+			var statusErr httpStatusError
+			if errors.As(err, &statusErr) && statusErr.code >= 400 && statusErr.code < 500 {
+				continue
+			}
+			return nil, fmt.Errorf("oidc: read authorization server metadata: %w", err)
 		}
+		found = true
+		break
 	}
-	if metadataURL == "" {
+	if !found {
 		return nil, errors.New("oidc: no authorization server metadata found")
-	}
-
-	var metadata oidcProviderMetadata
-	if err := getJSONLimited(ctx, client, metadataURL, &metadata); err != nil {
-		return nil, fmt.Errorf("oidc: read authorization server metadata: %w", err)
 	}
 	if metadata.Issuer != issuer {
 		return nil, fmt.Errorf("oidc: metadata issuer %q does not match configured issuer %q", metadata.Issuer, issuer)
@@ -154,7 +163,7 @@ func getJSONLimited(ctx context.Context, client *http.Client, rawURL string, dst
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d", resp.StatusCode)
+		return httpStatusError{code: resp.StatusCode}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxMetadataBytes)).Decode(dst); err != nil {
 		return err
@@ -184,14 +193,15 @@ func selectSigningAlgs(advertised, defaults []string) ([]string, error) {
 }
 
 type jwksCache struct {
-	url        string
-	client     *http.Client
-	now        func() time.Time
-	mu         sync.Mutex
-	keys       []jose.JSONWebKey
-	fetchedAt  time.Time
-	ttl        time.Duration
-	minRefresh time.Duration
+	url                string
+	client             *http.Client
+	now                func() time.Time
+	mu                 sync.Mutex
+	keys               []jose.JSONWebKey
+	fetchedAt          time.Time
+	lastRefreshAttempt time.Time
+	ttl                time.Duration
+	minRefresh         time.Duration
 }
 
 func newJWKSCache(jwksURL string, client *http.Client, now func() time.Time) *jwksCache {
@@ -208,17 +218,25 @@ func (c *jwksCache) get(ctx context.Context, force bool) ([]jose.JSONWebKey, err
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if len(c.keys) > 0 {
-		age := now.Sub(c.fetchedAt)
+	hasKeys := len(c.keys) > 0
+	age := now.Sub(c.fetchedAt)
+	if hasKeys {
 		if !force && age < c.ttl {
 			return c.keys, nil
 		}
-		if force && age < c.minRefresh {
+		if force && !c.lastRefreshAttempt.IsZero() && now.Sub(c.lastRefreshAttempt) < c.minRefresh {
 			return c.keys, nil
 		}
 	}
+	c.lastRefreshAttempt = now
 	keys, err := c.fetch(ctx)
 	if err != nil {
+		// On a forced refresh (e.g., unknown kid or failed signature), keep
+		// using cached keys while still within TTL so bogus tokens return 401
+		// instead of 500 during a transient JWKS outage.
+		if force && hasKeys && age < c.ttl {
+			return c.keys, nil
+		}
 		return nil, fmt.Errorf("%w: %v", errKeySetUnavailable, err)
 	}
 	c.keys = keys

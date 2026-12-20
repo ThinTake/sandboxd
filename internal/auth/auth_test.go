@@ -604,6 +604,26 @@ func TestAuthRateLimiting(t *testing.T) {
 		t.Fatalf("valid Bearer while IP over failure budget = %d, want 200", validBearerRec.Code)
 	}
 
+	// Valid Bearer on RequireAPIKey must NOT reset the shared failure bucket.
+	apiKeyHandler := RequireAPIKey(a, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	validMCPReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	validMCPReq.RemoteAddr = "10.0.0.5:12345"
+	validMCPReq.Header.Set("Authorization", "Bearer "+testKeyAlpha)
+	validMCPRec := httptest.NewRecorder()
+	apiKeyHandler.ServeHTTP(validMCPRec, validMCPReq)
+	if validMCPRec.Code != http.StatusOK {
+		t.Fatalf("valid Bearer on RequireAPIKey while IP over failure budget = %d, want 200", validMCPRec.Code)
+	}
+	stillBlockedReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"wrong"}`))
+	stillBlockedReq.RemoteAddr = "10.0.0.5:12345"
+	stillBlockedRec := httptest.NewRecorder()
+	a.LoginHandler().ServeHTTP(stillBlockedRec, stillBlockedReq)
+	if stillBlockedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("wrong login after valid RequireAPIKey = %d, want 429 (bucket was reset)", stillBlockedRec.Code)
+	}
+
 	// Valid login succeeds while IP is over budget and resets the bucket.
 	validLoginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"api_key":"`+testKeyAlpha+`"}`))
 	validLoginReq.RemoteAddr = "10.0.0.5:12345"

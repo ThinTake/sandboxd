@@ -68,6 +68,7 @@ type fakeOIDCProvider struct {
 	metadataMutator      func(map[string]any)
 	serveRFC8414         bool
 	jwksFail             bool
+	jwksRequests         int
 	tokenRequests        int
 }
 
@@ -128,6 +129,7 @@ func (p *fakeOIDCProvider) handleMetadata(w http.ResponseWriter, _ *http.Request
 
 func (p *fakeOIDCProvider) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 	p.mu.Lock()
+	p.jwksRequests++
 	fail := p.jwksFail
 	p.mu.Unlock()
 	if fail {
@@ -1016,9 +1018,35 @@ func TestOIDCMCPJWKSOutageReturnsServerError(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
+	// Cache is still within TTL (1m < 5m), past minRefresh (30s): bogus tokens
+	// must return 401 (not 500) and respect the failed-refresh cooldown.
+	current = current.Add(time.Minute)
 	provider.mu.Lock()
 	provider.jwksFail = true
+	beforeRequests := provider.jwksRequests
 	provider.mu.Unlock()
+	bogus := provider.signToken(t, jwt.SigningMethodRS256, otherSigningKey(t), "unknown-kid", jwt.MapClaims{
+		"iss":   provider.server.URL,
+		"sub":   "user-1",
+		"aud":   "http://127.0.0.1:8080/mcp",
+		"iat":   current.Unix(),
+		"exp":   current.Add(5 * time.Minute).Unix(),
+		"scope": "mcp:tools",
+	})
+	if rec := callMCPBearer(t, wrapped, bogus); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bogus token during JWKS outage within TTL status = %d, want 401 (body %s)", rec.Code, rec.Body.String())
+	}
+	if rec := callMCPBearer(t, wrapped, bogus); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("second bogus token during JWKS cooldown status = %d, want 401 (body %s)", rec.Code, rec.Body.String())
+	}
+	provider.mu.Lock()
+	gotRequests := provider.jwksRequests - beforeRequests
+	provider.mu.Unlock()
+	if gotRequests != 1 {
+		t.Fatalf("JWKS requests during cooldown = %d, want 1", gotRequests)
+	}
+
+	// Once TTL expires, JWKS unavailability returns 500.
 	current = current.Add(time.Hour)
 	claims := jwt.MapClaims{
 		"iss":   provider.server.URL,
@@ -1031,6 +1059,26 @@ func TestOIDCMCPJWKSOutageReturnsServerError(t *testing.T) {
 	token := provider.signToken(t, jwt.SigningMethodRS256, provider.key, provider.kid, claims)
 	if rec := callMCPBearer(t, wrapped, token); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("JWKS outage status = %d, want 500 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOIDCMCPClockSkewTolerance(t *testing.T) {
+	provider := newFakeOIDCProvider(t)
+	a, _ := newTestOIDCAuthenticator(t, provider, nil)
+	wrapped := a.RequireMCPBearer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	now := time.Now().UTC()
+	slightlyExpired := provider.signToken(t, jwt.SigningMethodRS256, provider.key, provider.kid, jwt.MapClaims{
+		"iss":   provider.server.URL,
+		"sub":   "user-1",
+		"aud":   "http://127.0.0.1:8080/mcp",
+		"iat":   now.Add(-2 * time.Minute).Unix(),
+		"exp":   now.Add(-10 * time.Second).Unix(),
+		"scope": "mcp:tools",
+	})
+	if rec := callMCPBearer(t, wrapped, slightlyExpired); rec.Code != http.StatusOK {
+		t.Fatalf("token within clock skew status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
 }
 

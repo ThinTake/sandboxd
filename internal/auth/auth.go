@@ -274,7 +274,6 @@ func RequireAPIKeyWithQueryKey(auth Authenticator, next http.Handler, paramName 
 
 type rateLimitedAuthenticator interface {
 	recordAuthFailureOrLimit(r *http.Request) (limited bool, retryAfter time.Duration)
-	resetAuthRateLimit(r *http.Request)
 }
 
 func (a *BearerAuthenticator) recordAuthFailureOrLimit(r *http.Request) (bool, time.Duration) {
@@ -282,13 +281,6 @@ func (a *BearerAuthenticator) recordAuthFailureOrLimit(r *http.Request) (bool, t
 		return false, 0
 	}
 	return a.limiter.recordFailureOrLimit(clientIP(r), a.now())
-}
-
-func (a *BearerAuthenticator) resetAuthRateLimit(r *http.Request) {
-	if a.limiter == nil {
-		return
-	}
-	a.limiter.reset(clientIP(r))
 }
 
 func requireAuthWith(auth Authenticator, apiKeyOnly bool, next http.Handler, paramName string) http.Handler {
@@ -326,11 +318,6 @@ func requireAuthWith(auth Authenticator, apiKeyOnly bool, next http.Handler, par
 			w.Header().Set("WWW-Authenticate", `Bearer realm="sandboxd"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
-		}
-		if apiKeyOnly {
-			if rl, ok := auth.(rateLimitedAuthenticator); ok {
-				rl.resetAuthRateLimit(r)
-			}
 		}
 		next.ServeHTTP(w, r)
 	})

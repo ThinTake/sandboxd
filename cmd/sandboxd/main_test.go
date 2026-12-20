@@ -173,6 +173,9 @@ func TestAuthModeNone(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
+	if !strings.Contains(rec.Body.String(), `"mode":"none"`) {
+		t.Errorf("status body = %s, want mode none", rec.Body.String())
+	}
 
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil))

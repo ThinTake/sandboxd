@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -268,7 +269,7 @@ func (c *Config) Validate() error {
 				return err
 			}
 		}
-		if !containsString(o.Scopes, "openid") {
+		if !slices.Contains(o.Scopes, "openid") {
 			return errors.New("config: auth.oidc.scopes must include \"openid\"")
 		}
 	case AuthModeNone:
@@ -330,15 +331,6 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeList(values []string) []string {
