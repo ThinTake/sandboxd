@@ -2,10 +2,13 @@
 # Remote access via Cloudflare Tunnel (opt-in profile):
 #   docker compose --profile tunnel up --build -d
 #
-# SANDBOX_API_KEY is REQUIRED (no default — a known placeholder key
-# must never protect a tunnel-published sandbox). Set a long random
-# secret, e.g. in the local .env file (gitignored) or:
+# Authentication defaults to bearer API key mode. SANDBOX_API_KEY is
+# REQUIRED in bearer mode (no default — a known placeholder key must never
+# protect a tunnel-published sandbox). Set a long random secret, e.g. in the
+# local .env file (gitignored) or:
 #   SANDBOX_API_KEY=$(openssl rand -hex 32) docker compose up --build -d
+# Set SANDBOX_AUTH_MODE=oidc (plus SANDBOX_AUTH_OIDC_* variables in .env)
+# to use OIDC / OAuth 2.1 instead; see .env.example and README.md.
 
 services:
   sandboxd:
@@ -31,10 +34,22 @@ services:
       # Loopback-only by default: reach the UI/MCP from this host only.
       - "127.0.0.1:8080:8080"
     environment:
-      SANDBOX_API_KEY: "${SANDBOX_API_KEY:?SANDBOX_API_KEY must be set (long random secret; see .env)}"
+      - SANDBOX_AUTH_MODE=${SANDBOX_AUTH_MODE:-bearer}
+      - SANDBOX_API_KEY=${SANDBOX_API_KEY:-}
       # Config file mounted below; env overrides (above) still win over YAML.
-      SANDBOX_CONFIG: /etc/sandboxd/config.yaml
-      SANDBOX_AUTH_ALLOW_QUERY_KEY: true
+      - SANDBOX_CONFIG=/etc/sandboxd/config.yaml
+      - SANDBOX_AUTH_ALLOW_QUERY_KEY=true
+      # Pass-through OIDC settings from the host/.env when set (omit when unset
+      # so they don't override values in the mounted YAML config).
+      - SANDBOX_AUTH_OIDC_ISSUER
+      - SANDBOX_AUTH_OIDC_CLIENT_ID
+      - SANDBOX_AUTH_OIDC_CLIENT_SECRET
+      - SANDBOX_AUTH_OIDC_PUBLIC_URL
+      - SANDBOX_AUTH_OIDC_SCOPES
+      - SANDBOX_AUTH_OIDC_MCP_AUDIENCE
+      - SANDBOX_AUTH_OIDC_MCP_SCOPES
+      - SANDBOX_AUTH_OIDC_POST_LOGOUT_REDIRECT_URI
+      - SANDBOX_AUTH_OIDC_BACKCHANNEL_LOGOUT
     volumes:
       # Example config (edit it — or point the left side at your own file,
       # e.g. ./my-config.yaml). Applied on next `docker compose up -d`.

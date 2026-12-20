@@ -128,6 +128,7 @@ func TestSanitizeEnvironStripsAPIKeys(t *testing.T) {
 		"SANDBOX_API_KEY=secret-1",
 		"sandbox_api_key=secret-lower",
 		"SANDBOX_AUTH_API_KEYS=secret-2",
+		"SANDBOX_AUTH_OIDC_CLIENT_SECRET=secret-3",
 		"PATH=/usr/bin",
 	}
 	want := []string{"HOME=/home/agent", "PATH=/usr/bin"}

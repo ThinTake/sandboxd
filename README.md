@@ -87,13 +87,60 @@ sandbox.
 
 ## Configuration
 
-`SANDBOX_API_KEY` is required; the daemon refuses to start without a key.
+Authentication is selected with `SANDBOX_AUTH_MODE` (`auth.mode` in YAML):
+
+- `bearer` (default) — existing API key and session-cookie auth. In this mode
+  `SANDBOX_API_KEY` is required; the daemon refuses to start without a key.
+- `oidc` — OpenID Connect SSO for the web UI and OAuth 2.1 bearer access tokens
+  for `/mcp`. API keys from bearer mode are not accepted in this mode.
+- `none` — no authentication (local development only).
+
 Everything else has sensible defaults and can be set via environment
 variables (`SANDBOX_*`), a YAML config file (see
 [`config.example.yaml`](config.example.yaml)), or both — env vars win.
 Notable knobs: listen address (`:8080`), workspace directory (`/workspace`),
 and disabling tool groups you don't need (e.g.
 `SANDBOX_TOOLS_SHELL_ENABLED=false`).
+
+### OIDC / OAuth 2.1
+
+Set `SANDBOX_AUTH_MODE=oidc` and configure:
+
+```bash
+SANDBOX_AUTH_OIDC_ISSUER=https://idp.example.com
+SANDBOX_AUTH_OIDC_CLIENT_ID=sandboxd
+SANDBOX_AUTH_OIDC_CLIENT_SECRET=          # optional; leave empty for a PKCE public client
+SANDBOX_AUTH_OIDC_PUBLIC_URL=https://sandbox.example.com
+SANDBOX_AUTH_OIDC_SCOPES=openid,profile,email   # must include openid
+SANDBOX_AUTH_OIDC_MCP_AUDIENCE=https://sandbox.example.com/mcp
+SANDBOX_AUTH_OIDC_MCP_SCOPES=mcp:tools    # optional; scopes required on MCP access tokens
+```
+
+Register `<public_url>/api/v1/auth/oidc/callback` as the client's redirect URI.
+The web UI uses authorization code flow with PKCE S256; `/api/v1/auth/status`
+advertises `mode: "oidc"` and the login URL used by the login screen.
+
+`/mcp` acts as an OAuth 2.1 resource server: unauthenticated requests return
+`WWW-Authenticate` with `resource_metadata` pointing at the RFC 9728 Protected
+Resource Metadata served at `/.well-known/oauth-protected-resource/mcp` (and
+the root `/.well-known/oauth-protected-resource`). Access tokens must be JWTs
+signed by the provider's JWKS with the configured issuer and `aud` equal to
+`SANDBOX_AUTH_OIDC_MCP_AUDIENCE` (defaults to `<public_url>/mcp`). Tokens are
+accepted only in the `Authorization: Bearer` header; cookies, query parameters,
+and tokens for other audiences are rejected.
+
+Optional OIDC logout:
+
+- **RP-initiated logout:** if the provider metadata includes
+  `end_session_endpoint`, signing out redirects the browser there with
+  `id_token_hint`, `client_id`, and `post_logout_redirect_uri`
+  (`SANDBOX_AUTH_OIDC_POST_LOGOUT_REDIRECT_URI`, default
+  `<public_url>/ui/login` — register it with the provider).
+- **Back-channel logout:** set `SANDBOX_AUTH_OIDC_BACKCHANNEL_LOGOUT=true`,
+  register `<public_url>/api/v1/auth/oidc/backchannel-logout` with the
+  provider, and the endpoint validates signed OIDC logout tokens (`iss`, `aud`,
+  `iat`, `exp`, `jti`, `events`, no `nonce`, `sid`/`sub`) and revokes matching
+  sessions server-side.
 
 ## Persist your environment
 

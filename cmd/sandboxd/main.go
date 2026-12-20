@@ -52,6 +52,7 @@ func run() error {
 	// processes (and anything inspecting os.Environ) do not inherit them.
 	_ = os.Unsetenv(config.EnvAPIKey)
 	_ = os.Unsetenv(config.EnvAuthAPIKeys)
+	_ = os.Unsetenv(config.EnvAuthOIDCClientSecret)
 
 	envStore, err := newAgentEnvStore(cfg)
 	if err != nil {
@@ -286,6 +287,7 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 	csrf := http.NewCrossOriginProtection()
 
 	var authenticator auth.Authenticator
+	var oidcAuthenticator *auth.OIDCAuthenticator
 	switch cfg.Auth.Mode {
 	case config.AuthModeBearer:
 		bearer, err := auth.NewBearerAuthenticator(
@@ -299,6 +301,32 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 		mux.Handle("POST /api/v1/auth/login", csrf.Handler(bearer.LoginHandler()))
 		mux.Handle("POST /api/v1/auth/logout", csrf.Handler(auth.RequireAuth(bearer, bearer.LogoutHandler())))
 		mux.Handle("GET /api/v1/auth/status", bearer.StatusHandler())
+	case config.AuthModeOIDC:
+		oidcAuth, err := auth.NewOIDCAuthenticator(context.Background(), auth.OIDCConfig{
+			Issuer:                cfg.Auth.OIDC.Issuer,
+			ClientID:              cfg.Auth.OIDC.ClientID,
+			ClientSecret:          cfg.Auth.OIDC.ClientSecret,
+			PublicURL:             cfg.Auth.OIDC.PublicURL,
+			Scopes:                cfg.Auth.OIDC.Scopes,
+			MCPAudience:           cfg.Auth.OIDC.MCPAudience,
+			MCPScopes:             cfg.Auth.OIDC.MCPScopes,
+			PostLogoutRedirectURI: cfg.Auth.OIDC.PostLogoutRedirectURI,
+			BackchannelLogout:     cfg.Auth.OIDC.BackchannelLogout,
+			SecureCookies:         cfg.Auth.SecureCookies,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("configure oidc auth: %w", err)
+		}
+		oidcAuthenticator = oidcAuth
+		authenticator = oidcAuth
+		mux.Handle("GET /api/v1/auth/oidc/login", oidcAuth.LoginHandler())
+		mux.Handle("GET /api/v1/auth/oidc/callback", oidcAuth.CallbackHandler())
+		mux.Handle("POST /api/v1/auth/logout", csrf.Handler(auth.RequireAuth(oidcAuth, oidcAuth.LogoutHandler())))
+		mux.Handle("GET /api/v1/auth/status", oidcAuth.StatusHandler())
+		if cfg.Auth.OIDC.BackchannelLogout {
+			mux.Handle("POST /api/v1/auth/oidc/backchannel-logout", oidcAuth.BackchannelLogoutHandler())
+		}
+		oidcAuth.RegisterMCPMetadata(mux)
 	case config.AuthModeNone:
 		slog.Warn("authentication disabled (auth.mode=none); development use only")
 		authenticator = auth.NoopAuthenticator{}
@@ -318,15 +346,20 @@ func newRouterWithState(cfg *config.Config, groups []mcpserver.GroupSpec, envSto
 	}
 	// /mcp requires a Bearer API key (never browser session cookies) and only
 	// accepts ?api_key= when explicitly opted in via auth.allow_query_key.
+	// In OIDC mode /mcp requires an OAuth access token; cookies and query
+	// tokens are never accepted.
 	// The activity middleware sits INSIDE the auth wrapper so unauthenticated
 	// requests never create activity events; the same store backs the web UI
 	// Monitor API (and recording continues harmlessly in memory when the web
 	// UI is disabled).
 	activityStore := activity.NewStore()
 	var mcpHandler http.Handler = activity.Middleware(activityStore, mcpServer.Handler())
-	if cfg.Auth.AllowQueryKey {
+	switch {
+	case oidcAuthenticator != nil:
+		mcpHandler = oidcAuthenticator.RequireMCPBearer(mcpHandler)
+	case cfg.Auth.AllowQueryKey:
 		mcpHandler = auth.RequireAPIKeyWithQueryKey(authenticator, mcpHandler, "api_key")
-	} else {
+	default:
 		mcpHandler = auth.RequireAPIKey(authenticator, mcpHandler)
 	}
 	mux.Handle(mcpserver.Endpoint, mcpHandler)

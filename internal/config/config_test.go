@@ -24,6 +24,9 @@ func TestDefault(t *testing.T) {
 	if cfg.Auth.Mode != AuthModeBearer || len(cfg.Auth.APIKeys) != 0 || cfg.Auth.SecureCookies || cfg.Auth.AllowQueryKey {
 		t.Errorf("unexpected auth defaults: %+v", cfg.Auth)
 	}
+	if want := []string{"openid", "profile", "email"}; !reflect.DeepEqual(cfg.Auth.OIDC.Scopes, want) {
+		t.Errorf("OIDC default scopes = %v, want %v", cfg.Auth.OIDC.Scopes, want)
+	}
 	if !cfg.Tools.Files.Enabled || !cfg.Tools.Files.AllowExternalPaths {
 		t.Errorf("unexpected files defaults: %+v", cfg.Tools.Files)
 	}
@@ -106,6 +109,63 @@ func TestLoadWithEnvOverrides(t *testing.T) {
 			check: func(t *testing.T, cfg *Config) {
 				if !cfg.Auth.SecureCookies || !cfg.Auth.AllowQueryKey {
 					t.Errorf("auth flags not applied: %+v", cfg.Auth)
+				}
+			},
+		},
+		{
+			name: "oidc",
+			env: map[string]string{
+				EnvAuthMode:                      "oidc",
+				EnvAuthOIDCIssuer:                "https://idp.example.com",
+				EnvAuthOIDCClientID:              "sandboxd",
+				EnvAuthOIDCClientSecret:          "client-secret",
+				EnvAuthOIDCPublicURL:             "https://sandbox.example.com/",
+				EnvAuthOIDCScopes:                "openid, profile",
+				EnvAuthOIDCMCPAudience:           "api://sandbox",
+				EnvAuthOIDCMCPScopes:             "mcp:tools, mcp:write",
+				EnvAuthOIDCPostLogoutRedirectURI: "https://sandbox.example.com/goodbye",
+				EnvAuthOIDCBackchannelLogout:     "true",
+			},
+			check: func(t *testing.T, cfg *Config) {
+				o := cfg.Auth.OIDC
+				if o.Issuer != "https://idp.example.com" || o.ClientID != "sandboxd" || o.ClientSecret != "client-secret" {
+					t.Errorf("OIDC identity overrides not applied: %+v", o)
+				}
+				if o.PublicURL != "https://sandbox.example.com" {
+					t.Errorf("OIDC public_url = %q, want trailing slash trimmed", o.PublicURL)
+				}
+				if want := []string{"openid", "profile"}; !reflect.DeepEqual(o.Scopes, want) {
+					t.Errorf("OIDC scopes = %v, want %v", o.Scopes, want)
+				}
+				if o.MCPAudience != "api://sandbox" {
+					t.Errorf("OIDC mcp_audience = %q", o.MCPAudience)
+				}
+				if want := []string{"mcp:tools", "mcp:write"}; !reflect.DeepEqual(o.MCPScopes, want) {
+					t.Errorf("OIDC mcp_scopes = %v, want %v", o.MCPScopes, want)
+				}
+				if o.PostLogoutRedirectURI != "https://sandbox.example.com/goodbye" || !o.BackchannelLogout {
+					t.Errorf("OIDC logout overrides not applied: %+v", o)
+				}
+			},
+		},
+		{
+			name: "oidc derived defaults",
+			env: map[string]string{
+				EnvAuthMode:          "oidc",
+				EnvAuthOIDCIssuer:    "https://idp.example.com",
+				EnvAuthOIDCClientID:  "sandboxd",
+				EnvAuthOIDCPublicURL: "https://sandbox.example.com/",
+			},
+			check: func(t *testing.T, cfg *Config) {
+				o := cfg.Auth.OIDC
+				if o.MCPAudience != "https://sandbox.example.com/mcp" {
+					t.Errorf("derived mcp_audience = %q", o.MCPAudience)
+				}
+				if o.PostLogoutRedirectURI != "https://sandbox.example.com/ui/login" {
+					t.Errorf("derived post_logout_redirect_uri = %q", o.PostLogoutRedirectURI)
+				}
+				if want := []string{"openid", "profile", "email"}; !reflect.DeepEqual(o.Scopes, want) {
+					t.Errorf("default scopes = %v, want %v", o.Scopes, want)
 				}
 			},
 		},
@@ -290,6 +350,53 @@ func TestLoadErrors(t *testing.T) {
 			name:    "invalid auth mode",
 			env:     map[string]string{EnvAuthMode: "oauth"},
 			wantErr: "invalid",
+		},
+		{
+			name:    "oidc missing issuer",
+			env:     map[string]string{EnvAuthMode: "oidc", EnvAuthOIDCClientID: "sandboxd", EnvAuthOIDCPublicURL: "https://sandbox.example.com"},
+			wantErr: "auth.oidc.issuer",
+		},
+		{
+			name:    "oidc missing client id",
+			env:     map[string]string{EnvAuthMode: "oidc", EnvAuthOIDCIssuer: "https://idp.example.com", EnvAuthOIDCPublicURL: "https://sandbox.example.com"},
+			wantErr: "auth.oidc.client_id",
+		},
+		{
+			name:    "oidc missing public url",
+			env:     map[string]string{EnvAuthMode: "oidc", EnvAuthOIDCIssuer: "https://idp.example.com", EnvAuthOIDCClientID: "sandboxd"},
+			wantErr: "auth.oidc.public_url",
+		},
+		{
+			name: "oidc scopes missing openid",
+			env: map[string]string{
+				EnvAuthMode:          "oidc",
+				EnvAuthOIDCIssuer:    "https://idp.example.com",
+				EnvAuthOIDCClientID:  "sandboxd",
+				EnvAuthOIDCPublicURL: "https://sandbox.example.com",
+				EnvAuthOIDCScopes:    "profile, email",
+			},
+			wantErr: "openid",
+		},
+		{
+			name: "oidc plain http non-loopback public url",
+			env: map[string]string{
+				EnvAuthMode:          "oidc",
+				EnvAuthOIDCIssuer:    "https://idp.example.com",
+				EnvAuthOIDCClientID:  "sandboxd",
+				EnvAuthOIDCPublicURL: "http://sandbox.example.com",
+			},
+			wantErr: "https",
+		},
+		{
+			name: "oidc invalid backchannel bool",
+			env: map[string]string{
+				EnvAuthMode:                  "oidc",
+				EnvAuthOIDCIssuer:            "https://idp.example.com",
+				EnvAuthOIDCClientID:          "sandboxd",
+				EnvAuthOIDCPublicURL:         "https://sandbox.example.com",
+				EnvAuthOIDCBackchannelLogout: "sometimes",
+			},
+			wantErr: "not a boolean",
 		},
 		{
 			name:    "invalid boolean",

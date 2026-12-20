@@ -177,7 +177,9 @@ func isSecretEnvEntry(entry string) bool {
 	if !hasEq {
 		return false
 	}
-	return strings.EqualFold(key, "SANDBOX_API_KEY") || strings.EqualFold(key, "SANDBOX_AUTH_API_KEYS")
+	return strings.EqualFold(key, "SANDBOX_API_KEY") ||
+		strings.EqualFold(key, "SANDBOX_AUTH_API_KEYS") ||
+		strings.EqualFold(key, "SANDBOX_AUTH_OIDC_CLIENT_SECRET")
 }
 
 // EffectivePath joins dirs ahead of base (a PATH string), dropping empty

@@ -5,6 +5,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -20,6 +22,8 @@ const (
 
 	// AuthModeBearer enables API key / session cookie authentication.
 	AuthModeBearer = "bearer"
+	// AuthModeOIDC enables OpenID Connect login and OAuth 2.1 access tokens.
+	AuthModeOIDC = "oidc"
 	// AuthModeNone disables authentication. It is intended for local development only.
 	AuthModeNone = "none"
 )
@@ -35,6 +39,16 @@ const (
 	EnvAuthAPIKeys       = "SANDBOX_AUTH_API_KEYS" // alias for EnvAPIKey
 	EnvAuthSecureCookies = "SANDBOX_AUTH_SECURE_COOKIES"
 	EnvAuthAllowQueryKey = "SANDBOX_AUTH_ALLOW_QUERY_KEY"
+
+	EnvAuthOIDCIssuer                = "SANDBOX_AUTH_OIDC_ISSUER"
+	EnvAuthOIDCClientID              = "SANDBOX_AUTH_OIDC_CLIENT_ID"
+	EnvAuthOIDCClientSecret          = "SANDBOX_AUTH_OIDC_CLIENT_SECRET"
+	EnvAuthOIDCPublicURL             = "SANDBOX_AUTH_OIDC_PUBLIC_URL"
+	EnvAuthOIDCScopes                = "SANDBOX_AUTH_OIDC_SCOPES" // comma-separated list
+	EnvAuthOIDCMCPAudience           = "SANDBOX_AUTH_OIDC_MCP_AUDIENCE"
+	EnvAuthOIDCMCPScopes             = "SANDBOX_AUTH_OIDC_MCP_SCOPES" // comma-separated list
+	EnvAuthOIDCPostLogoutRedirectURI = "SANDBOX_AUTH_OIDC_POST_LOGOUT_REDIRECT_URI"
+	EnvAuthOIDCBackchannelLogout     = "SANDBOX_AUTH_OIDC_BACKCHANNEL_LOGOUT"
 
 	EnvToolsFilesEnabled            = "SANDBOX_TOOLS_FILES_ENABLED"
 	EnvToolsFilesAllowExternalPaths = "SANDBOX_TOOLS_FILES_ALLOW_EXTERNAL_PATHS"
@@ -71,10 +85,24 @@ type ServerConfig struct {
 
 // AuthConfig selects the authentication mode and its credentials.
 type AuthConfig struct {
-	Mode          string   `yaml:"mode"`
-	APIKeys       []string `yaml:"api_keys"`
-	SecureCookies bool     `yaml:"secure_cookies"`
-	AllowQueryKey bool     `yaml:"allow_query_key"`
+	Mode          string     `yaml:"mode"`
+	APIKeys       []string   `yaml:"api_keys"`
+	SecureCookies bool       `yaml:"secure_cookies"`
+	AllowQueryKey bool       `yaml:"allow_query_key"`
+	OIDC          OIDCConfig `yaml:"oidc"`
+}
+
+// OIDCConfig configures OAuth 2.1 / OpenID Connect authentication.
+type OIDCConfig struct {
+	Issuer                string   `yaml:"issuer"`
+	ClientID              string   `yaml:"client_id"`
+	ClientSecret          string   `yaml:"client_secret"`
+	PublicURL             string   `yaml:"public_url"`
+	Scopes                []string `yaml:"scopes"`
+	MCPAudience           string   `yaml:"mcp_audience"`
+	MCPScopes             []string `yaml:"mcp_scopes"`
+	PostLogoutRedirectURI string   `yaml:"post_logout_redirect_uri"`
+	BackchannelLogout     bool     `yaml:"backchannel_logout"`
 }
 
 // ToolsConfig toggles and tunes the MCP tool groups and the embedded web UI.
@@ -131,6 +159,9 @@ func Default() *Config {
 		Auth: AuthConfig{
 			Mode:    AuthModeBearer,
 			APIKeys: []string{},
+			OIDC: OIDCConfig{
+				Scopes: []string{"openid", "profile", "email"},
+			},
 		},
 		Tools: ToolsConfig{
 			Files: FilesConfig{
@@ -215,10 +246,35 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("config: auth.api_keys[%d] uses the example placeholder; set a real random secret", i)
 			}
 		}
+	case AuthModeOIDC:
+		o := c.Auth.OIDC
+		if strings.TrimSpace(o.Issuer) == "" {
+			return errors.New("config: auth.mode is \"oidc\" but auth.oidc.issuer is empty (set SANDBOX_AUTH_OIDC_ISSUER)")
+		}
+		if strings.TrimSpace(o.ClientID) == "" {
+			return errors.New("config: auth.mode is \"oidc\" but auth.oidc.client_id is empty (set SANDBOX_AUTH_OIDC_CLIENT_ID)")
+		}
+		if strings.TrimSpace(o.PublicURL) == "" {
+			return errors.New("config: auth.mode is \"oidc\" but auth.oidc.public_url is empty (set SANDBOX_AUTH_OIDC_PUBLIC_URL)")
+		}
+		if err := validateAbsoluteURL("auth.oidc.issuer", o.Issuer); err != nil {
+			return err
+		}
+		if err := validateAbsoluteURL("auth.oidc.public_url", o.PublicURL); err != nil {
+			return err
+		}
+		if o.PostLogoutRedirectURI != "" {
+			if err := validateAbsoluteURL("auth.oidc.post_logout_redirect_uri", o.PostLogoutRedirectURI); err != nil {
+				return err
+			}
+		}
+		if !containsString(o.Scopes, "openid") {
+			return errors.New("config: auth.oidc.scopes must include \"openid\"")
+		}
 	case AuthModeNone:
 		// Dev-only mode; no credentials required.
 	default:
-		return fmt.Errorf("config: auth.mode %q is invalid (must be %q or %q)", c.Auth.Mode, AuthModeBearer, AuthModeNone)
+		return fmt.Errorf("config: auth.mode %q is invalid (must be %q, %q, or %q)", c.Auth.Mode, AuthModeBearer, AuthModeOIDC, AuthModeNone)
 	}
 	if strings.TrimSpace(c.Server.Listen) == "" {
 		return errors.New("config: server.listen must not be empty")
@@ -235,8 +291,54 @@ func (c *Config) Validate() error {
 func (c *Config) normalize() {
 	c.Auth.Mode = strings.TrimSpace(c.Auth.Mode)
 	c.Auth.APIKeys = normalizeList(c.Auth.APIKeys)
+	o := &c.Auth.OIDC
+	o.Issuer = strings.TrimSpace(o.Issuer)
+	o.ClientID = strings.TrimSpace(o.ClientID)
+	o.ClientSecret = strings.TrimSpace(o.ClientSecret)
+	o.PublicURL = strings.TrimRight(strings.TrimSpace(o.PublicURL), "/")
+	o.Scopes = normalizeList(o.Scopes)
+	if len(o.Scopes) == 0 {
+		o.Scopes = []string{"openid", "profile", "email"}
+	}
+	o.MCPAudience = strings.TrimSpace(o.MCPAudience)
+	if o.MCPAudience == "" && o.PublicURL != "" {
+		o.MCPAudience = o.PublicURL + "/mcp"
+	}
+	o.MCPScopes = normalizeList(o.MCPScopes)
+	o.PostLogoutRedirectURI = strings.TrimSpace(o.PostLogoutRedirectURI)
+	if o.PostLogoutRedirectURI == "" && o.PublicURL != "" {
+		o.PostLogoutRedirectURI = o.PublicURL + "/ui/login"
+	}
 	c.Tools.Shell.ExtraPathDirs = normalizeList(c.Tools.Shell.ExtraPathDirs)
 	c.Tools.Code.Runtimes = normalizeList(c.Tools.Code.Runtimes)
+}
+
+func validateAbsoluteURL(field, raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !u.IsAbs() || u.Host == "" {
+		return fmt.Errorf("config: %s must be an absolute URL", field)
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+		return fmt.Errorf("config: %s must use https (plain http is allowed only for loopback)", field)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeList(values []string) []string {
@@ -277,6 +379,35 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 	}
 	if v, ok := lookup(EnvAuthAllowQueryKey); ok {
 		if err := setBool(&c.Auth.AllowQueryKey, EnvAuthAllowQueryKey, v); err != nil {
+			return err
+		}
+	}
+	if v, ok := lookup(EnvAuthOIDCIssuer); ok {
+		c.Auth.OIDC.Issuer = strings.TrimSpace(v)
+	}
+	if v, ok := lookup(EnvAuthOIDCClientID); ok {
+		c.Auth.OIDC.ClientID = strings.TrimSpace(v)
+	}
+	if v, ok := lookup(EnvAuthOIDCClientSecret); ok {
+		c.Auth.OIDC.ClientSecret = strings.TrimSpace(v)
+	}
+	if v, ok := lookup(EnvAuthOIDCPublicURL); ok {
+		c.Auth.OIDC.PublicURL = strings.TrimSpace(v)
+	}
+	if v, ok := lookup(EnvAuthOIDCScopes); ok {
+		c.Auth.OIDC.Scopes = splitList(v)
+	}
+	if v, ok := lookup(EnvAuthOIDCMCPAudience); ok {
+		c.Auth.OIDC.MCPAudience = strings.TrimSpace(v)
+	}
+	if v, ok := lookup(EnvAuthOIDCMCPScopes); ok {
+		c.Auth.OIDC.MCPScopes = splitList(v)
+	}
+	if v, ok := lookup(EnvAuthOIDCPostLogoutRedirectURI); ok {
+		c.Auth.OIDC.PostLogoutRedirectURI = strings.TrimSpace(v)
+	}
+	if v, ok := lookup(EnvAuthOIDCBackchannelLogout); ok {
+		if err := setBool(&c.Auth.OIDC.BackchannelLogout, EnvAuthOIDCBackchannelLogout, v); err != nil {
 			return err
 		}
 	}

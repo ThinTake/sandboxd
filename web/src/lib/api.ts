@@ -10,8 +10,15 @@
 export interface AuthStatus {
   authenticated: boolean;
   method?: string;
+  mode?: string;
+  login_url?: string;
   expires_at?: string;
   error?: string;
+}
+
+export interface LogoutResult {
+  authenticated: boolean;
+  redirect_url?: string;
 }
 
 export interface FileEntry {
@@ -124,8 +131,8 @@ export function login(apiKey: string): Promise<AuthStatus> {
 }
 
 /** POST /api/v1/auth/logout — clears the session cookie. */
-export function logout(): Promise<{ authenticated: boolean }> {
-  return request('/api/v1/auth/logout', { method: 'POST' });
+export function logout(): Promise<LogoutResult> {
+  return request<LogoutResult>('/api/v1/auth/logout', { method: 'POST' });
 }
 
 // --- Files ----------------------------------------------------------------

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { page } from '$app/state';
   import { Alert, AlertDescription, AlertTitle } from '#lib/components/ui/alert/index.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import * as Card from '#lib/components/ui/card/index.js';
@@ -11,6 +12,12 @@
 
   let apiKey = $state('');
   let busy = $state(false);
+  let ssoBusy = $state(false);
+
+  const isOidc = $derived(auth.mode === 'oidc');
+  const callbackError = $derived(
+    page.url.searchParams.get('error') ? 'Sign-in failed. Please try again.' : '',
+  );
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -19,6 +26,12 @@
     const ok = await auth.login(apiKey.trim());
     busy = false;
     if (ok) apiKey = '';
+  }
+
+  function startSso() {
+    if (ssoBusy) return;
+    ssoBusy = true;
+    auth.startSsoLogin();
   }
 </script>
 
@@ -38,8 +51,13 @@
       </div>
       <Card.Title class="text-lg">Sign in to your workspace</Card.Title>
       <Card.Description>
-        Enter the API key configured for this sandbox. It is exchanged for an HttpOnly session
-        cookie and never stored in the browser.
+        {#if isOidc}
+          Sign in with your organization's identity provider. You will be redirected to complete
+          authentication.
+        {:else}
+          Enter the API key configured for this sandbox. It is exchanged for an HttpOnly session
+          cookie and never stored in the browser.
+        {/if}
       </Card.Description>
     </Card.Header>
 
@@ -54,36 +72,54 @@
           </AlertDescription>
         </Alert>
       {/if}
+      {#if callbackError}
+        <Alert class="mb-4 px-3 py-2.5">
+          <KeyRoundIcon />
+          <AlertTitle class="text-xs">Sign-in failed</AlertTitle>
+          <AlertDescription class="text-xs">{callbackError}</AlertDescription>
+        </Alert>
+      {/if}
 
-      <form onsubmit={submit}>
-        <Field.FieldGroup>
-          <Field.Field>
-            <Field.FieldLabel for="api-key">API key</Field.FieldLabel>
-            <Input
-              id="api-key"
-              type="password"
-              autocomplete="current-password"
-              placeholder="Bearer API key"
-              bind:value={apiKey}
-              aria-invalid={auth.error ? true : undefined}
-              disabled={busy}
-            />
-            {#if auth.error}
-              <Field.FieldDescription class="text-destructive" role="alert">
-                {auth.error}
-              </Field.FieldDescription>
-            {/if}
-          </Field.Field>
-          <Button type="submit" class="w-full" disabled={busy || !apiKey.trim()}>
-            {#if busy}
-              <Spinner data-icon="inline-start" />
-              Signing in…
-            {:else}
-              Sign in
-            {/if}
-          </Button>
-        </Field.FieldGroup>
-      </form>
+      {#if isOidc}
+        <Button type="button" class="w-full" onclick={startSso} disabled={ssoBusy}>
+          {#if ssoBusy}
+            <Spinner data-icon="inline-start" />
+            Redirecting…
+          {:else}
+            Sign in with SSO
+          {/if}
+        </Button>
+      {:else}
+        <form onsubmit={submit}>
+          <Field.FieldGroup>
+            <Field.Field>
+              <Field.FieldLabel for="api-key">API key</Field.FieldLabel>
+              <Input
+                id="api-key"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Bearer API key"
+                bind:value={apiKey}
+                aria-invalid={auth.error ? true : undefined}
+                disabled={busy}
+              />
+              {#if auth.error}
+                <Field.FieldDescription class="text-destructive" role="alert">
+                  {auth.error}
+                </Field.FieldDescription>
+              {/if}
+            </Field.Field>
+            <Button type="submit" class="w-full" disabled={busy || !apiKey.trim()}>
+              {#if busy}
+                <Spinner data-icon="inline-start" />
+                Signing in…
+              {:else}
+                Sign in
+              {/if}
+            </Button>
+          </Field.FieldGroup>
+        </form>
+      {/if}
     </Card.Content>
   </Card.Root>
 </main>

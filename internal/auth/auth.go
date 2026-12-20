@@ -1,19 +1,13 @@
-// Package auth implements sandboxd authentication: Bearer API keys for
-// programmatic clients and HMAC-signed, revocable session cookies for the web
-// UI and WebSocket clients. The Authenticator interface keeps the door open for
-// OAuth 2.1 later.
+// Package auth implements sandboxd authentication: Bearer API keys or OAuth
+// 2.1 / OpenID Connect for the MCP endpoint, plus HMAC-signed, revocable
+// session cookies for web UI and WebSocket clients.
 package auth
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -28,19 +22,8 @@ import (
 var ErrUnauthorized = errors.New("unauthorized")
 
 const (
-	// DefaultCookieName is the session cookie name shared with the web UI.
-	DefaultCookieName = "sandboxd_session"
-	// DefaultSessionTTL is how long a login session remains valid.
-	DefaultSessionTTL = 12 * time.Hour
-	// DefaultRateLimitFailures is the failed-auth budget per IP per window.
-	DefaultRateLimitFailures = 20
-	// DefaultRateLimitWindow is the sliding window for failed-auth throttling.
-	DefaultRateLimitWindow = time.Minute
-
 	maxLoginBodyBytes = 1 << 20 // 1 MiB
-	maxActiveSessions = 4096
 	maxTrackedIPs     = 4096
-	sessionPayloadV1  = "v1:"
 )
 
 // Authenticator decides whether an inbound HTTP request is authenticated.
@@ -70,22 +53,12 @@ func (NoopAuthenticator) AuthenticateAPIKey(*http.Request) error { return nil }
 // construction; the plaintext keys are never retained.
 type BearerAuthenticator struct {
 	keyHashes     [][sha256.Size]byte
-	sessionKey    []byte
 	cookieName    string
 	sessionTTL    time.Duration
 	secureCookies bool
 	now           func() time.Time
 	limiter       *failureLimiter
-	sessions      *sessionStore
-}
-
-type sessionStore struct {
-	mu      sync.Mutex
-	entries map[string]int64 // sid -> unix expiry
-}
-
-func newSessionStore() *sessionStore {
-	return &sessionStore{entries: make(map[string]int64)}
+	sessions      *sessionManager
 }
 
 // Option customizes a BearerAuthenticator.
@@ -139,7 +112,6 @@ func NewBearerAuthenticator(apiKeys []string, opts ...Option) (*BearerAuthentica
 		sessionTTL: DefaultSessionTTL,
 		now:        time.Now,
 		limiter:    newFailureLimiter(DefaultRateLimitFailures, DefaultRateLimitWindow),
-		sessions:   newSessionStore(),
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -154,13 +126,11 @@ func NewBearerAuthenticator(apiKeys []string, opts ...Option) (*BearerAuthentica
 		return nil, errors.New("auth: at least one non-empty API key is required")
 	}
 
-	// Generate an ephemeral per-instance HMAC key so captured session cookies
-	// cannot be used for offline brute-force against weak API keys.
-	sessionKey := make([]byte, 32)
-	if _, err := rand.Read(sessionKey); err != nil {
-		return nil, fmt.Errorf("auth: generate session signing key: %w", err)
+	sessions, err := newSessionManager(a.cookieName, a.sessionTTL, a.secureCookies, a.now)
+	if err != nil {
+		return nil, err
 	}
-	a.sessionKey = sessionKey
+	a.sessions = sessions
 	return a, nil
 }
 
@@ -216,7 +186,7 @@ func (a *BearerAuthenticator) LoginHandler() http.Handler {
 		}
 
 		a.limiter.reset(ip)
-		http.SetCookie(w, a.sessionCookie(r, a.issueSession(now), a.sessionTTL))
+		http.SetCookie(w, a.sessions.sessionCookie(r, a.issueSession(now)))
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated": true,
 			"expires_at":    now.Add(a.sessionTTL).UTC().Format(time.RFC3339),
@@ -229,9 +199,9 @@ func (a *BearerAuthenticator) LoginHandler() http.Handler {
 func (a *BearerAuthenticator) LogoutHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie(a.cookieName); err == nil {
-			a.revokeSession(cookie.Value)
+			a.sessions.revokeSession(cookie.Value)
 		}
-		http.SetCookie(w, a.clearSessionCookie(r))
+		http.SetCookie(w, a.sessions.clearSessionCookie(r))
 		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
 	})
 }
@@ -261,7 +231,7 @@ func (a *BearerAuthenticator) authenticateMethod(r *http.Request) (string, bool)
 		}
 		return "", false
 	}
-	if cookie, err := r.Cookie(a.cookieName); err == nil && a.checkSession(cookie.Value) {
+	if cookie, err := r.Cookie(a.cookieName); err == nil && a.sessions.checkSession(cookie.Value) {
 		return "session", true
 	}
 	return "", false
@@ -280,132 +250,7 @@ func (a *BearerAuthenticator) checkAPIKey(token string) bool {
 }
 
 func (a *BearerAuthenticator) issueSession(now time.Time) string {
-	var rawSID [16]byte
-	_, _ = rand.Read(rawSID[:])
-	sid := hex.EncodeToString(rawSID[:])
-	expiresAt := now.Add(a.sessionTTL).Unix()
-
-	a.sessions.mu.Lock()
-	a.pruneSessionsLocked(now.Unix())
-	if len(a.sessions.entries) >= maxActiveSessions {
-		// Evict the session closest to expiry.
-		var oldestID string
-		var oldestExp int64
-		first := true
-		for id, exp := range a.sessions.entries {
-			if first || exp < oldestExp {
-				oldestID = id
-				oldestExp = exp
-				first = false
-			}
-		}
-		if oldestID != "" {
-			delete(a.sessions.entries, oldestID)
-		}
-	}
-	a.sessions.entries[sid] = expiresAt
-	a.sessions.mu.Unlock()
-
-	payload := sessionPayloadV1 + sid + ":" + strconv.FormatInt(expiresAt, 10)
-	return payload + ":" + base64.RawURLEncoding.EncodeToString(a.sign(payload))
-}
-
-func (a *BearerAuthenticator) parseSession(value string) (sid string, expiresAt int64, ok bool) {
-	separator := strings.LastIndexByte(value, ':')
-	if separator <= 0 {
-		return "", 0, false
-	}
-	payload, encodedMAC := value[:separator], value[separator+1:]
-	mac, err := base64.RawURLEncoding.DecodeString(encodedMAC)
-	if err != nil || subtle.ConstantTimeCompare(mac, a.sign(payload)) != 1 {
-		return "", 0, false
-	}
-	if !strings.HasPrefix(payload, sessionPayloadV1) {
-		return "", 0, false
-	}
-	rest := strings.TrimPrefix(payload, sessionPayloadV1)
-	sid, expStr, found := strings.Cut(rest, ":")
-	if !found || sid == "" {
-		return "", 0, false
-	}
-	expiresAt, err = strconv.ParseInt(expStr, 10, 64)
-	if err != nil {
-		return "", 0, false
-	}
-	if a.now().Unix() >= expiresAt {
-		return "", 0, false
-	}
-	return sid, expiresAt, true
-}
-
-func (a *BearerAuthenticator) checkSession(value string) bool {
-	sid, _, ok := a.parseSession(value)
-	if !ok {
-		return false
-	}
-	nowUnix := a.now().Unix()
-	a.sessions.mu.Lock()
-	defer a.sessions.mu.Unlock()
-	exp, exists := a.sessions.entries[sid]
-	if !exists || nowUnix >= exp {
-		delete(a.sessions.entries, sid)
-		return false
-	}
-	return true
-}
-
-func (a *BearerAuthenticator) revokeSession(value string) {
-	sid, _, ok := a.parseSession(value)
-	if !ok {
-		return
-	}
-	a.sessions.mu.Lock()
-	delete(a.sessions.entries, sid)
-	a.sessions.mu.Unlock()
-}
-
-func (a *BearerAuthenticator) pruneSessionsLocked(nowUnix int64) {
-	for id, exp := range a.sessions.entries {
-		if nowUnix >= exp {
-			delete(a.sessions.entries, id)
-		}
-	}
-}
-
-func (a *BearerAuthenticator) sign(payload string) []byte {
-	mac := hmac.New(sha256.New, a.sessionKey)
-	mac.Write([]byte(payload))
-	return mac.Sum(nil)
-}
-
-func (a *BearerAuthenticator) cookieIsSecure(r *http.Request) bool {
-	return a.secureCookies || requestIsHTTPS(r)
-}
-
-func (a *BearerAuthenticator) sessionCookie(r *http.Request, value string, ttl time.Duration) *http.Cookie {
-	return &http.Cookie{
-		Name:     a.cookieName,
-		Value:    value,
-		Path:     "/",
-		MaxAge:   int(ttl.Seconds()),
-		Expires:  a.now().Add(ttl),
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-		Secure:   a.cookieIsSecure(r),
-	}
-}
-
-func (a *BearerAuthenticator) clearSessionCookie(r *http.Request) *http.Cookie {
-	return &http.Cookie{
-		Name:     a.cookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		Expires:  time.Unix(1, 0).UTC(),
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-		Secure:   a.cookieIsSecure(r),
-	}
+	return a.sessions.issue(now, sessionMeta{})
 }
 
 // RequireAuth wraps next, answering 401 Unauthorized unless auth accepts the request.

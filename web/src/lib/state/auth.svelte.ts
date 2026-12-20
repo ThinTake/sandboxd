@@ -9,6 +9,8 @@ export type AuthState = 'idle' | 'checking' | 'in' | 'out' | 'expired' | 'error'
 
 class Auth {
   status = $state<AuthState>('idle');
+  mode = $state('bearer');
+  loginUrl = $state('');
   error = $state('');
 
   async check(): Promise<void> {
@@ -17,6 +19,8 @@ class Auth {
     this.error = '';
     try {
       const result = await getAuthStatus();
+      this.mode = result.mode ?? 'bearer';
+      this.loginUrl = result.login_url ?? '';
       if (result.authenticated) {
         this.status = 'in';
       } else {
@@ -41,14 +45,23 @@ class Auth {
     }
   }
 
+  startSsoLogin(): void {
+    window.location.assign(this.loginUrl || '/api/v1/auth/oidc/login');
+  }
+
   async logout(): Promise<void> {
+    let redirectUrl: string | undefined;
     try {
-      await apiLogout();
+      const result = await apiLogout();
+      redirectUrl = result.redirect_url;
     } catch {
       // Proceed to login regardless; the cookie/session may already be gone.
     }
     resetUnauthorizedNotification();
     this.status = 'out';
+    if (redirectUrl) {
+      window.location.assign(redirectUrl);
+    }
   }
 
   markExpired() {

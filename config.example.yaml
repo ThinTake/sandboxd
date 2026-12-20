@@ -4,10 +4,20 @@ server:
   log_dir: "/tmp/sandboxd-logs"
 
 auth:
-  mode: "bearer"                   # "bearer" | "none" (dev only)
+  mode: "bearer"                   # "bearer" | "oidc" | "none" (dev only) — SANDBOX_AUTH_MODE
   api_keys: []                     # Also populated via SANDBOX_API_KEY (comma-separated)
   secure_cookies: false            # SANDBOX_AUTH_SECURE_COOKIES (auto-enabled on HTTPS / X-Forwarded-Proto: https)
-  allow_query_key: false           # SANDBOX_AUTH_ALLOW_QUERY_KEY; opt-in ?api_key= on /mcp for headerless clients
+  allow_query_key: false           # SANDBOX_AUTH_ALLOW_QUERY_KEY; opt-in ?api_key= on /mcp for headerless clients (bearer mode only)
+  oidc:                            # Used when mode: "oidc"
+    issuer: ""                     # SANDBOX_AUTH_OIDC_ISSUER; provider issuer URL
+    client_id: ""                  # SANDBOX_AUTH_OIDC_CLIENT_ID
+    client_secret: ""              # SANDBOX_AUTH_OIDC_CLIENT_SECRET (optional; PKCE public client if empty)
+    public_url: ""                 # SANDBOX_AUTH_OIDC_PUBLIC_URL; external base URL of sandboxd
+    scopes: ["openid", "profile", "email"] # SANDBOX_AUTH_OIDC_SCOPES (comma-separated); must include openid
+    mcp_audience: ""               # SANDBOX_AUTH_OIDC_MCP_AUDIENCE; expected access-token aud; default <public_url>/mcp
+    mcp_scopes: []                 # SANDBOX_AUTH_OIDC_MCP_SCOPES (comma-separated); required on MCP access tokens
+    post_logout_redirect_uri: ""   # SANDBOX_AUTH_OIDC_POST_LOGOUT_REDIRECT_URI; default <public_url>/ui/login
+    backchannel_logout: false      # SANDBOX_AUTH_OIDC_BACKCHANNEL_LOGOUT; enable back-channel logout endpoint
 
 tools:
   files:
