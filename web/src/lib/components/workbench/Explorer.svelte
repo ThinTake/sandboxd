@@ -1435,9 +1435,11 @@
             tabindex={activePath === entry.path ? 0 : -1}
             title={entry.path}
             style="padding-left: {0.5 + row.depth * 0.9}rem"
-            class="group/row flex h-9 select-none items-center gap-1.5 rounded-md pr-1.5 text-xs outline-none transition-colors focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring md:h-7 {isSelected
+            class="group/row relative flex h-9 select-none items-center gap-1.5 overflow-hidden rounded-md px-1.5 text-xs outline-none transition-colors focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring md:h-7 {isSelected
               ? 'bg-accent text-accent-foreground'
-              : 'text-foreground/90 hover:bg-muted/50'} {isActiveFile ? 'border-l-2 border-primary pl-1' : ''} {dropRow === entry.path && entry.is_dir ? 'ring-1 ring-inset ring-primary' : ''}"
+              : 'text-foreground/90 hover:bg-muted/50'} {isActiveFile
+              ? 'before:absolute before:inset-y-1 before:left-0 before:w-0.5 before:rounded-full before:bg-primary'
+              : ''} {dropRow === entry.path && entry.is_dir ? 'ring-1 ring-inset ring-primary' : ''}"
             onclick={(event) =>
               void handleRowClick(entry, {
                 ctrlOrMeta: event.ctrlKey || event.metaKey,
