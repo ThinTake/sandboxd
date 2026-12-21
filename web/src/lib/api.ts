@@ -307,6 +307,8 @@ export interface GitStatus {
   ahead: number;
   behind: number;
   files: GitFileStatus[];
+  ignored: string[];
+  submodules: string[];
 }
 
 export interface GitDiff {

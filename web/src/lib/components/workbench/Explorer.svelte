@@ -21,6 +21,7 @@
   import FileArchiveIcon from '@lucide/svelte/icons/file-archive';
   import FileIcon from '@lucide/svelte/icons/file';
   import FilePlusIcon from '@lucide/svelte/icons/file-plus';
+  import FolderGit2Icon from '@lucide/svelte/icons/folder-git-2';
   import FolderIcon from '@lucide/svelte/icons/folder';
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
   import FolderPlusIcon from '@lucide/svelte/icons/folder-plus';
@@ -38,6 +39,7 @@
     deleteFile,
     downloadFile,
     extractArchive,
+    getGitStatus,
     joinPath,
     listFiles,
     mkdir,
@@ -46,6 +48,7 @@
     uploadFileWithProgress,
     writeFile,
     type FileEntry,
+    type GitStatus,
   } from '#lib/api.js';
   import {
     archiveKind,
@@ -53,8 +56,14 @@
     collectExpandedPaths,
     formatSize,
     isPathUnderDir,
+    relativePath,
     retargetPathOnRename,
   } from '#lib/fileKind.js';
+  import {
+    buildGitTreeState,
+    gitDecorationFor,
+    type GitDecoration,
+  } from '#lib/gitFileState.js';
   import {
     baseNamePath,
     isSameOrDescendantPath,
@@ -122,6 +131,10 @@
   let uploadRunning = false;
   let nextUploadId = 1;
   const uploadControllers = new Map<number, AbortController>();
+
+  let gitStatus = $state<GitStatus | null>(null);
+  let gitRequestSeq = 0;
+  const gitState = $derived(buildGitTreeState(gitStatus));
 
   const activeDocPath = $derived(workbench.activeDocPath);
 
@@ -216,9 +229,34 @@
 
   // --- Loading ---------------------------------------------------------------
 
+  async function refreshGit() {
+    const seq = ++gitRequestSeq;
+    try {
+      const next = await getGitStatus();
+      if (seq !== gitRequestSeq) return;
+      gitStatus = next;
+    } catch {
+      if (seq !== gitRequestSeq) return;
+      gitStatus = null;
+    }
+  }
+
+  function gitForPath(path: string): GitDecoration {
+    return gitDecorationFor(gitState, relativePath(path, rootDir));
+  }
+
+  function gitNameClass(git: GitDecoration): string {
+    if (git.ignored) return 'opacity-50';
+    if (git.change === 'unstaged') return 'text-amber-500';
+    if (git.change === 'staged') return 'text-emerald-500';
+    return '';
+  }
+
   async function loadRoot() {
     loadingRoot = true;
     treeError = '';
+    gitStatus = null;
+    void refreshGit();
     try {
       const listing = await listFiles('.');
       rootDir = listing.path;
@@ -261,6 +299,7 @@
   async function refreshAll() {
     busy = true;
     treeError = '';
+    void refreshGit();
     try {
       const expandedBefore = Object.keys(expanded).filter((p) => expanded[p]);
       const listing = await listFiles('.');
@@ -305,6 +344,7 @@
     } catch {
       // keep stale listing; refreshAll surfaces errors
     }
+    void refreshGit();
   }
 
   async function toggleDir(entry: FileEntry) {
@@ -1002,6 +1042,13 @@
     if (renaming) return focusTreeInput('input[data-rename-name]');
   });
 
+  $effect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshGit();
+    }, 3000);
+    return () => clearInterval(timer);
+  });
+
   onMount(() => {
     window.addEventListener('dragover', onWindowDragOver);
     window.addEventListener('drop', onWindowDrop);
@@ -1010,6 +1057,7 @@
   });
 
   onDestroy(() => {
+    gitRequestSeq += 1;
     window.removeEventListener('dragover', onWindowDragOver);
     window.removeEventListener('drop', onWindowDrop);
     window.removeEventListener('keydown', onWindowKeydown);
@@ -1019,10 +1067,17 @@
 
 {#snippet rowContent(row: Extract<Row, { kind: 'entry' }>)}
   {@const entry = row.entry}
+  {@const git = gitForPath(entry.path)}
   {#if renaming?.path === entry.path}
-    <span class="flex size-4 shrink-0 items-center justify-center">
+    <span
+      class="flex size-4 shrink-0 items-center justify-center {git.ignored ? 'opacity-50' : ''}"
+    >
       {#if entry.is_dir}
-        <FolderIcon class="size-4 text-muted-foreground" />
+        {#if git.submodule}
+          <FolderGit2Icon class="size-4 text-muted-foreground" />
+        {:else}
+          <FolderIcon class="size-4 text-muted-foreground" />
+        {/if}
       {:else}
         <FileIcon class="size-4 text-muted-foreground" />
       {/if}
@@ -1047,9 +1102,15 @@
       onclick={(event) => event.stopPropagation()}
     />
   {:else}
-    <span class="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+    <span
+      class="flex size-4 shrink-0 items-center justify-center text-muted-foreground {git.ignored
+        ? 'opacity-50'
+        : ''}"
+    >
       {#if entry.is_dir}
-        {#if expanded[entry.path]}
+        {#if git.submodule}
+          <FolderGit2Icon class="size-4" />
+        {:else if expanded[entry.path]}
           <FolderOpenIcon class="size-4" />
         {:else}
           <FolderIcon class="size-4" />
@@ -1058,7 +1119,7 @@
         <FileIcon class="size-4" />
       {/if}
     </span>
-    <span class="truncate">{entry.name}</span>
+    <span class="truncate {gitNameClass(git)}">{entry.name}</span>
     {#if entry.is_dir}
       {#if loadingDirs[entry.path]}
         <Spinner class="ml-auto size-3 text-muted-foreground" />
@@ -1364,6 +1425,7 @@
           {@const entry = row.entry}
           {@const isSelected = selected.has(entry.path)}
           {@const isActiveFile = !entry.is_dir && activeDocPath === entry.path}
+          {@const git = gitForPath(entry.path)}
           <div
             data-path={entry.path}
             role="treeitem"
@@ -1406,7 +1468,9 @@
             }}
           >
             <span
-              class="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
+              class="flex size-4 shrink-0 items-center justify-center text-muted-foreground {git.ignored
+                ? 'opacity-50'
+                : ''}"
               aria-hidden="true"
             >
               {#if entry.is_dir}

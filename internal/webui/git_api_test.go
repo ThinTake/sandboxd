@@ -72,9 +72,54 @@ func TestGitStatusNotARepo(t *testing.T) {
 	if status.IsRepo {
 		t.Fatalf("status = %+v, want is_repo false", status)
 	}
+	if status.Ignored == nil || status.Submodules == nil {
+		t.Fatalf("status = %+v, want non-nil ignored/submodules arrays", status)
+	}
 	resp := env.requestJSON(t, http.MethodPost, "/api/v1/git/stage", map[string]any{"paths": []string{"x.txt"}})
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("stage outside repo status = %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestGitStatusIgnoredAndSubmodules(t *testing.T) {
+	env := newTestEnv(t, 1, false)
+	setupGitRepo(t, env.workspace)
+	writeWorkspaceFile(t, filepath.Join(env.workspace, ".gitignore"), "ignored.log\nignored-dir/\n")
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "tracked.txt"), "tracked\n")
+	runGitCmd(t, env.workspace, "add", "-A")
+	runGitCmd(t, env.workspace, "commit", "-qm", "initial")
+	headOID := strings.TrimSpace(runGitCmd(t, env.workspace, "rev-parse", "HEAD"))
+
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "ignored.log"), "log\n")
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "ignored-dir", "nested.txt"), "nested\n")
+	writeWorkspaceFile(t, filepath.Join(env.workspace, "changed.txt"), "changed\n")
+	runGitCmd(t, env.workspace, "update-index", "--add", "--cacheinfo", "160000,"+headOID+",libs/mod")
+
+	status := env.gitStatus(t)
+	has := func(list []string, want string) bool {
+		for _, value := range list {
+			if value == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"ignored.log", "ignored-dir"} {
+		if !has(status.Ignored, want) {
+			t.Fatalf("ignored = %v, want %q", status.Ignored, want)
+		}
+	}
+	if has(status.Ignored, "tracked.txt") {
+		t.Fatalf("ignored = %v, must not include tracked.txt", status.Ignored)
+	}
+	if len(status.Submodules) != 1 || status.Submodules[0] != "libs/mod" {
+		t.Fatalf("submodules = %v, want [libs/mod]", status.Submodules)
+	}
+	if changed, ok := findGitFile(status.Files, "changed.txt"); !ok || !changed.Unstaged || changed.Staged {
+		t.Fatalf("changed.txt status = %+v (found=%v), want unstaged", changed, ok)
+	}
+	if sub, ok := findGitFile(status.Files, "libs/mod"); !ok || !sub.Staged {
+		t.Fatalf("libs/mod status = %+v (found=%v), want staged gitlink", sub, ok)
 	}
 }
 

@@ -21,13 +21,15 @@ const (
 )
 
 type gitStatusResponse struct {
-	IsRepo   bool            `json:"is_repo"`
-	Branch   string          `json:"branch"`
-	OID      string          `json:"oid"`
-	Upstream string          `json:"upstream"`
-	Ahead    int             `json:"ahead"`
-	Behind   int             `json:"behind"`
-	Files    []gitFileStatus `json:"files"`
+	IsRepo     bool            `json:"is_repo"`
+	Branch     string          `json:"branch"`
+	OID        string          `json:"oid"`
+	Upstream   string          `json:"upstream"`
+	Ahead      int             `json:"ahead"`
+	Behind     int             `json:"behind"`
+	Files      []gitFileStatus `json:"files"`
+	Ignored    []string        `json:"ignored"`
+	Submodules []string        `json:"submodules"`
 }
 
 type gitFileStatus struct {
@@ -143,7 +145,11 @@ func (a *API) requireGitRepo(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (a *API) gitStatus(ctx context.Context) (gitStatusResponse, error) {
-	result := gitStatusResponse{Files: []gitFileStatus{}}
+	result := gitStatusResponse{
+		Files:      []gitFileStatus{},
+		Ignored:    []string{},
+		Submodules: []string{},
+	}
 	ok, err := a.gitIsRepo(ctx)
 	if err != nil {
 		return result, err
@@ -153,7 +159,7 @@ func (a *API) gitStatus(ctx context.Context) (gitStatusResponse, error) {
 	}
 	result.IsRepo = true
 	stdout, stderr, err := a.runGit(ctx, gitLocalTimeout,
-		"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
+		"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignored=matching")
 	if err != nil {
 		return result, fmt.Errorf("%s", gitFailureMessage(err, stderr, stdout))
 	}
@@ -224,9 +230,39 @@ func (a *API) gitStatus(ctx context.Context) (gitStatusResponse, error) {
 				WorktreeStatus: "?",
 				Unstaged:       true,
 			})
+		case strings.HasPrefix(token, "! "):
+			ignoredPath := strings.TrimSuffix(strings.TrimPrefix(token, "! "), "/")
+			if ignoredPath != "" {
+				result.Ignored = append(result.Ignored, ignoredPath)
+			}
 		}
 	}
+	submodules, err := a.gitSubmodules(ctx)
+	if err != nil {
+		return result, err
+	}
+	result.Submodules = submodules
 	return result, nil
+}
+
+// gitSubmodules lists gitlink paths from the index, relative to the workspace.
+func (a *API) gitSubmodules(ctx context.Context) ([]string, error) {
+	stdout, stderr, err := a.runGit(ctx, gitLocalTimeout, "ls-files", "--stage", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("%s", gitFailureMessage(err, stderr, stdout))
+	}
+	submodules := make([]string, 0)
+	for _, record := range strings.Split(stdout, "\x00") {
+		meta, filePath, ok := strings.Cut(record, "\t")
+		if !ok || filePath == "" {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) >= 3 && fields[0] == "160000" {
+			submodules = append(submodules, filePath)
+		}
+	}
+	return submodules, nil
 }
 
 func gitFileFromXY(xy, filePath, origPath string) gitFileStatus {
