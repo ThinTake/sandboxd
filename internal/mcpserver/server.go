@@ -13,7 +13,7 @@ const (
 	// ImplementationName is advertised to MCP clients during initialize.
 	ImplementationName = "sandboxd"
 	// ImplementationVersion is advertised to MCP clients during initialize.
-	ImplementationVersion = "1.0.4"
+	ImplementationVersion = "1.0.5"
 	// Endpoint is the HTTP path serving the Streamable HTTP transport.
 	Endpoint = "/mcp"
 

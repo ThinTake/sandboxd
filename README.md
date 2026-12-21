@@ -42,7 +42,7 @@ Your workspace persists in a Docker volume across restarts;
 `docker compose down` stops it without deleting your files.
 
 Optional: set `SANDBOX_AGENT_PASSWORD` in `.env` to enable password-protected
-`sudo apt` inside the container for installing OS packages. Successful auth is
+`sudo` (any command) inside the container. Successful auth is
 cached per terminal for 15 minutes.
 
 ## Connect your agent
@@ -176,10 +176,10 @@ Private git repos need credentials available inside the container first.
 - The agent runs as a non-root user inside Docker, with no writable host bind
   mounts and no Docker socket by default. The read-only `./setup` mount is
   host-controlled: root only parses package names from `packages.list`;
-  `bootstrap.sh` runs unprivileged as `agent`. Sudo is limited to `apt` and
-  stays locked unless you set `SANDBOX_AGENT_PASSWORD` at build time.
-  Successful sudo auth is cached per TTY for 15 minutes, so a web terminal
-  can reuse it briefly.
+  `bootstrap.sh` runs unprivileged as `agent`. Sudo allows any root command
+  with the agent password and stays locked unless you set
+  `SANDBOX_AGENT_PASSWORD` at build time. Successful sudo auth is cached per
+  TTY for 15 minutes, so a web terminal can reuse it briefly.
 - Treat the API key like a root password for the sandbox. Rotate it by
   restarting with a new value.
 

@@ -78,7 +78,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uvx /usr/local/bin/uvx
 
 # Build-time password for the agent user. Compose passes SANDBOX_AGENT_PASSWORD
 # here (or use --build-arg AGENT_PASSWORD=... with plain docker build). When
-# empty the account stays locked, so the restricted sudo commands below cannot
+# empty the account stays locked, so the sudo commands below cannot
 # be used until the image is rebuilt with a password.
 ARG AGENT_PASSWORD=""
 
@@ -96,7 +96,7 @@ RUN if [ -n "$AGENT_PASSWORD" ]; then \
         passwd -l agent; \
     fi
 
-# Password-protected sudo for apt-get/apt/dpkg only (no NOPASSWD; per-TTY auth
+# Password-protected sudo for any root command (no NOPASSWD; per-TTY auth
 # cached for 15 minutes). Sudoers syntax is validated at build time.
 COPY docker/sudoers-agent /etc/sudoers.d/agent
 RUN chmod 0440 /etc/sudoers.d/agent && /usr/sbin/visudo -cf /etc/sudoers.d/agent
