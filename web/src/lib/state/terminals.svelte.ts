@@ -24,6 +24,8 @@ import {
   shouldActivateLink,
 } from '#lib/links.js';
 import { neighbourAfterRemoval, sortTerminalInfos } from '#lib/workspace/terminals.js';
+import { SudoPromptDetector } from '#lib/sudoPrompt.js';
+import { sudoPasskey } from './sudoPasskey.svelte.js';
 import { workbench } from './workbench.svelte.js';
 
 export interface TerminalSession {
@@ -36,6 +38,7 @@ export interface TerminalSession {
   cols: number;
   rows: number;
   connected: boolean;
+  sudoPrompt: boolean;
 }
 
 function errorText(err: unknown): string {
@@ -53,6 +56,7 @@ function toSession(info: TerminalInfo): TerminalSession {
     cols: info.cols,
     rows: info.rows,
     connected: false,
+    sudoPrompt: false,
   };
 }
 
@@ -74,6 +78,8 @@ class TerminalController {
   private lastCols = 0;
   private lastRows = 0;
   private linkPopup: HTMLDivElement | null = null;
+  private promptDetector = new SudoPromptDetector();
+  private decoder = new TextDecoder();
 
   constructor(store: TerminalsState, id: string, host: HTMLElement) {
     this.store = store;
@@ -98,6 +104,7 @@ class TerminalController {
     this.term.open(this.root);
 
     this.term.onData((data: string) => {
+      this.store.setSudoPrompt(this.id, false);
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(new TextEncoder().encode(data));
       }
@@ -256,10 +263,23 @@ class TerminalController {
     if (!this.destroyed) this.term.focus();
   }
 
+  private observeOutput(text: string) {
+    if (this.promptDetector.feed(text)) this.store.setSudoPrompt(this.id, true);
+  }
+
+  sendInput(data: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(new TextEncoder().encode(data));
+    return true;
+  }
+
   // --- WebSocket lifecycle --------------------------------------------------
 
   connect(isReconnect: boolean) {
     if (this.destroyed || this.exited || this.ws || this.store.paused) return;
+    this.promptDetector.reset();
+    this.decoder = new TextDecoder();
+    this.store.setSudoPrompt(this.id, false);
     if (isReconnect) {
       try {
         this.term.reset();
@@ -297,11 +317,17 @@ class TerminalController {
           return;
         }
         this.term.write(event.data);
+        this.observeOutput(event.data);
       } else if (event.data instanceof ArrayBuffer) {
-        this.term.write(new Uint8Array(event.data));
+        const bytes = new Uint8Array(event.data);
+        this.term.write(bytes);
+        this.observeOutput(this.decoder.decode(bytes, { stream: true }));
       } else if (event.data instanceof Blob) {
         void event.data.arrayBuffer().then((buf) => {
-          if (!this.destroyed) this.term.write(new Uint8Array(buf));
+          if (!this.destroyed) {
+            this.term.write(new Uint8Array(buf));
+            this.observeOutput(this.decoder.decode(new Uint8Array(buf), { stream: true }));
+          }
         });
       }
     };
@@ -393,6 +419,7 @@ class TerminalController {
   }
 
   dispose() {
+    this.store.setSudoPrompt(this.id, false);
     this.destroyed = true;
     this.clearReconnect();
     this.killSocket();
@@ -413,6 +440,7 @@ class TerminalController {
 class TerminalsState {
   sessions = $state<TerminalSession[]>([]);
   activeId = $state<string | null>(null);
+  sudoFillingId = $state<string | null>(null);
   panelVisible = false;
   paused = false;
   loaded = false;
@@ -647,6 +675,41 @@ class TerminalsState {
     session.status = 'exited';
     session.exit_code = code;
     session.connected = false;
+    session.sudoPrompt = false;
+  }
+
+  setSudoPrompt(id: string, pending: boolean) {
+    const session = this.sessions.find((s) => s.id === id);
+    if (session && session.sudoPrompt !== pending) session.sudoPrompt = pending;
+  }
+
+  async fillSudoPassword(id: string): Promise<boolean> {
+    if (this.sudoFillingId) return false;
+    const controller = this.#controllers.get(id);
+    const session = this.sessions.find((s) => s.id === id);
+    if (!controller || !session) return false;
+    if (!sudoPasskey.configured) {
+      toast.error('No sudo password saved in this browser. Set it up in Settings → Sudo password.');
+      return false;
+    }
+    this.sudoFillingId = id;
+    try {
+      const password = await sudoPasskey.unlock();
+      // The user may have answered the prompt manually while the passkey dialog was open.
+      if (!session.sudoPrompt) return false;
+      if (!controller.sendInput(password + '\r')) {
+        toast.error('Terminal is not connected.');
+        return false;
+      }
+      this.setSudoPrompt(id, false);
+      controller.focus();
+      return true;
+    } catch (err) {
+      toast.error(errorText(err));
+      return false;
+    } finally {
+      this.sudoFillingId = null;
+    }
   }
 
   // --- Terminal file/URL links ---------------------------------------------
@@ -702,6 +765,7 @@ class TerminalsState {
     this.#controllers.clear();
     this.sessions = [];
     this.activeId = null;
+    this.sudoFillingId = null;
     this.panelVisible = false;
     this.paused = false;
     this.loaded = false;

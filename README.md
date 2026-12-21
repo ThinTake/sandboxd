@@ -37,13 +37,17 @@ docker compose up --build -d
 docker compose ps      # wait for "(healthy)"
 ```
 
-Then open <http://127.0.0.1:8080/ui/> and log in with your API key.
-Your workspace persists in a Docker volume across restarts;
-`docker compose down` stops it without deleting your files.
+Then open <http://localhost:8080/ui/> and log in with your API key (`localhost`
+rather than `127.0.0.1` if you want to use passkey-backed sudo password fill;
+see [Security notes](#security-notes)). Your workspace persists in a Docker
+volume across restarts; `docker compose down` stops it without deleting your
+files.
 
 Optional: set `SANDBOX_AGENT_PASSWORD` in `.env` to enable password-protected
 `sudo` (any command) inside the container. Successful auth is
-cached per terminal for 15 minutes.
+cached per terminal for 15 minutes. The web UI can also fill sudo prompts
+using a passkey-protected password saved in your browser; configure it in
+Settings → Sudo password.
 
 ## Connect your agent
 
@@ -182,6 +186,61 @@ Private git repos need credentials available inside the container first.
   TTY for 15 minutes, so a web terminal can reuse it briefly.
 - Treat the API key like a root password for the sandbox. Rotate it by
   restarting with a new value.
+
+### Sudo password with a passkey (web UI)
+
+With `SANDBOX_AGENT_PASSWORD` set, web terminals can pre-fill `sudo` password
+prompts instead of making you paste a long random password every time. Open
+the UI via `http://localhost:8080/ui/` (or your HTTPS tunnel hostname), go to
+**Settings → Sudo password**, enter the agent account's password once, and
+click **Save with passkey**. When a terminal shows
+`[sudo] password for agent:`, a **Fill sudo password** button appears; click
+it, approve with fingerprint, face, or PIN, and the password is decrypted in
+the browser and typed into that terminal (followed by Enter). Typing manually
+always keeps working.
+
+How it works and what it protects:
+
+- **Client-side encryption only.** The browser creates a WebAuthn passkey and
+  uses the WebAuthn PRF extension (`hmac-secret`). After user verification, the
+  authenticator returns a per-credential secret; the browser derives an
+  AES-256-GCM key from it with HKDF and encrypts the password with a random
+  IV. Only `{credential id, IV, ciphertext}` is stored in this browser's
+  `localStorage` for this origin. The password and the encryption key are
+  never stored on sandboxd, never sent to a backend for storage, and never
+  written to a file in the container; this feature adds no server API or
+  server-side key.
+- **Unlocking requires user presence.** Every fill runs WebAuthn with
+  `userVerification: "required"`; the authenticator must return the same PRF
+  output before the AES key can be derived. Canceling the prompt leaves the
+  terminal untouched. The fill button only appears when terminal output ends
+  with the Debian `[sudo] password for …:` prompt, so unrelated prompts (ssh,
+  passwd, etc.) are not filled.
+- **What it does not protect.** During a fill, the decrypted password exists
+  in page memory and is sent over the authenticated terminal WebSocket to the
+  PTY, exactly like typed input. Anything that can execute script in the UI
+  origin (for example XSS) or control the sandboxd process can observe it at
+  that moment. This feature protects the password at rest in the browser and
+  requires a human gesture per fill; it is not a boundary against a
+  compromised UI or host. Sudo's per-TTY 15-minute timestamp cache still
+  applies after the first successful auth.
+- **Portability and recovery.** The encrypted blob is scoped to this browser
+  and origin: another browser, a different profile, cleared site data, or
+  another hostname (`localhost` vs a tunnel domain) needs setup again.
+  Passkeys bind to a domain, not an IP address, so
+  `http://127.0.0.1:8080` cannot use this feature; WebAuthn also requires a
+  secure context (`http://localhost` or HTTPS). There is no server-side key
+  escrow: if the passkey (and any synced copies) is lost, the encrypted blob
+  cannot be decrypted; use **Remove** and set it up again.
+- **Passkey provider support.** PRF support depends on the browser, OS, and
+  passkey provider. Apple Passwords / iCloud Keychain, Google Password
+  Manager, 1Password, a current Windows Hello on updated Windows 11
+  24H2/25H2 with recent Chrome/Edge/Firefox, and PRF-capable security keys
+  work. Chrome's local "profile" passkey store, Windows 10, and some
+  providers do not; in that case setup reports that PRF is unavailable and
+  manual entry remains available. Because decryption is entirely client-side,
+  sandboxd does not verify WebAuthn assertions or need to trust a passkey
+  server.
 
 ## Development
 

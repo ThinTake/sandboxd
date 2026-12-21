@@ -4,11 +4,13 @@
   import * as Empty from '#lib/components/ui/empty/index.js';
   import { Input } from '#lib/components/ui/input/index.js';
   import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
+  import FingerprintIcon from '@lucide/svelte/icons/fingerprint';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
   import XIcon from '@lucide/svelte/icons/x';
   import TerminalHost from './TerminalHost.svelte';
   import { ui } from '#lib/state/ui.svelte.js';
+  import { sudoPasskey } from '#lib/state/sudoPasskey.svelte.js';
   import { terminals, type TerminalSession } from '#lib/state/terminals.svelte.js';
 
   let renamingId = $state<string | null>(null);
@@ -170,6 +172,19 @@
         aria-hidden={terminals.activeId !== session.id}
       >
         <TerminalHost sessionId={session.id} />
+        {#if terminals.activeId === session.id && session.sudoPrompt && sudoPasskey.configured}
+          <div class="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-end px-4">
+            <Button
+              size="sm"
+              class="pointer-events-auto shadow-lg"
+              disabled={terminals.sudoFillingId !== null}
+              onclick={() => void terminals.fillSudoPassword(session.id)}
+            >
+              <FingerprintIcon data-icon="inline-start" />
+              {terminals.sudoFillingId === session.id ? 'Waiting for passkey…' : 'Fill sudo password'}
+            </Button>
+          </div>
+        {/if}
       </div>
     {/each}
 

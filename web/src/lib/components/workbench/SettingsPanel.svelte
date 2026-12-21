@@ -2,19 +2,27 @@
   import { Alert, AlertDescription, AlertTitle } from '#lib/components/ui/alert/index.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import * as Field from '#lib/components/ui/field/index.js';
+  import { Input } from '#lib/components/ui/input/index.js';
   import { Spinner } from '#lib/components/ui/spinner/index.js';
   import { Textarea } from '#lib/components/ui/textarea/index.js';
+  import FingerprintIcon from '@lucide/svelte/icons/fingerprint';
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
   import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
   import SaveIcon from '@lucide/svelte/icons/save';
+  import Trash2Icon from '@lucide/svelte/icons/trash-2';
   import { preferences } from '#lib/state/preferences.svelte.js';
   import { settings } from '#lib/state/settings.svelte.js';
+  import { sudoPasskey } from '#lib/state/sudoPasskey.svelte.js';
+  import { sudoPasskeySupportError } from '#lib/sudoPasskey.js';
   import { ui } from '#lib/state/ui.svelte.js';
   import { workspaceStore } from '#lib/state/workspace.svelte.js';
   import ToolchainSection from './ToolchainSection.svelte';
 
   let { active }: { active: boolean } = $props();
   let loadAttempted = false;
+  let sudoPassword = $state('');
+  let sudoSaved = $state(false);
+  const sudoSupportError = sudoPasskeySupportError();
 
   $effect(() => {
     if (active && !loadAttempted) {
@@ -27,6 +35,21 @@
 
   function onInput() {
     settings.saved = false;
+  }
+
+  async function saveSudoPassword() {
+    sudoSaved = false;
+    const ok = await sudoPasskey.save(sudoPassword);
+    if (ok) {
+      sudoPassword = '';
+      sudoSaved = true;
+    }
+  }
+
+  function removeSudoPassword() {
+    sudoPasskey.remove();
+    sudoSaved = false;
+    sudoPassword = '';
   }
 </script>
 
@@ -130,6 +153,103 @@
             {/if}
           </AlertDescription>
         </Alert>
+      {/if}
+    </section>
+
+    <section class="mt-4 border-t border-border/70 pt-3" aria-labelledby="sudo-passkey-heading">
+      <h3 id="sudo-passkey-heading" class="text-xs font-medium">Sudo password (passkey)</h3>
+      <p class="mt-0.5 text-[11px] text-muted-foreground">
+        Optional shortcut for <code>sudo</code> password prompts in web terminals. Uses a passkey
+        instead of typing the agent password.
+      </p>
+      {#if sudoPasskey.configured}
+        <p class="mt-2 text-xs text-muted-foreground">
+          Saved in this browser — encrypted with a passkey.
+        </p>
+      {/if}
+
+      {#if sudoSupportError}
+        <Alert variant="destructive" class="mt-3">
+          <AlertTitle class="text-xs">Passkey fill unavailable here</AlertTitle>
+          <AlertDescription class="text-[11px]">
+            <p class="break-words">{sudoSupportError}</p>
+          </AlertDescription>
+        </Alert>
+      {:else}
+        <form
+          class="mt-3"
+          onsubmit={(event) => {
+            event.preventDefault();
+            void saveSudoPassword();
+          }}
+        >
+          <Field.FieldGroup>
+            <Field.Field>
+              <Field.FieldLabel for="sudo-password">Agent password</Field.FieldLabel>
+              <Input
+                id="sudo-password"
+                name="sudo-password"
+                type="password"
+                autocomplete="off"
+                placeholder="Password for the agent account"
+                title="Encrypted in this browser before storage; the plaintext is not stored on sandboxd."
+                bind:value={sudoPassword}
+                disabled={sudoPasskey.saving}
+                aria-describedby="sudo-password-hint"
+                oninput={() => (sudoSaved = false)}
+              />
+              <Field.FieldDescription id="sudo-password-hint" class="text-[11px]">
+                Encrypted in this browser with a key derived from a passkey (WebAuthn PRF) before
+                storage. Only the encrypted blob and credential ID stay in this browser's
+                <code>localStorage</code> for this site — the plaintext password is not stored on
+                or uploaded to <code>sandboxd</code>. Each fill asks for your fingerprint, face, or
+                PIN to decrypt it locally, then types it into the terminal (same as typing it
+                yourself).
+              </Field.FieldDescription>
+            </Field.Field>
+          </Field.FieldGroup>
+
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <Button size="sm" type="submit" disabled={sudoPasskey.saving || !sudoPassword}>
+              {#if sudoPasskey.saving}
+                <Spinner data-icon="inline-start" />
+              {:else}
+                <FingerprintIcon data-icon="inline-start" />
+              {/if}
+              {sudoPasskey.saving
+                ? 'Waiting for passkey…'
+                : sudoPasskey.configured
+                  ? 'Replace saved password'
+                  : 'Save with passkey'}
+            </Button>
+            {#if sudoPasskey.configured}
+              <Button
+                size="sm"
+                variant="outline"
+                type="button"
+                disabled={sudoPasskey.saving}
+                onclick={removeSudoPassword}
+              >
+                <Trash2Icon data-icon="inline-start" />
+                Remove
+              </Button>
+            {/if}
+          </div>
+        </form>
+
+        {#if sudoPasskey.error}
+          <Alert variant="destructive" class="mt-3">
+            <AlertTitle class="text-xs">Could not save sudo password</AlertTitle>
+            <AlertDescription class="text-[11px]">
+              <p class="break-words">{sudoPasskey.error}</p>
+            </AlertDescription>
+          </Alert>
+        {/if}
+        {#if sudoSaved && sudoPasskey.configured}
+          <p class="mt-2 text-xs text-muted-foreground" role="status">
+            Saved with a passkey. Use “Fill sudo password” when sudo prompts in a terminal.
+          </p>
+        {/if}
       {/if}
     </section>
 
